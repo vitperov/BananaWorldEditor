@@ -74,6 +74,21 @@ class SeamlessAlgorithms(unittest.TestCase):
         np.testing.assert_array_equal(result[:, 0], result[:, -1])
         np.testing.assert_array_equal(result[0], result[-1])
 
+    def test_min_error_cut_follows_the_cheapest_path(self):
+        from modules.TextureEditor.SeamlessAlgorithms import MinErrorCut
+        a = np.zeros((6, 8, 3), np.uint8)
+        b = np.full((6, 8, 3), 200, np.uint8)
+        b[:, 5] = 0                 # a and b agree only in column 5
+        np.testing.assert_array_equal(MinErrorCut.minimumCut(a, b),
+                                      np.full(6, 5))
+
+    def test_min_error_cut_copies_pixels_without_blending(self):
+        source = noisy(24, 20)
+        algorithm = algorithmByName('Min-error cut')
+        folded = algorithm._foldAxis(algorithm._foldAxis(source, 1), 0)
+        values = {tuple(p) for p in source.reshape(-1, 3)}
+        self.assertTrue(all(tuple(p) in values for p in folded.reshape(-1, 3)))
+
     def test_unique_names_and_lookup(self):
         names = [a.name for a in ALGORITHMS]
         self.assertEqual(len(names), len(set(names)))

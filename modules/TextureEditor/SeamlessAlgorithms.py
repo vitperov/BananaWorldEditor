@@ -135,8 +135,73 @@ class OverlapCrossfade:
         return _lerp(across[y0], across[y1], ty[:, None, None])
 
 
+class MinErrorCut:
+    """Efros-Freeman minimum error boundary cut ("Image Quilting",
+    SIGGRAPH 2001), applied to the tile wrap.
+
+    As in Overlap crossfade, a quarter-size strip from the right/bottom
+    is laid over the left/top edge, but instead of fading the two
+    layers, the overlap is split along the path of least squared
+    difference (dynamic programming, the path moves at most one pixel
+    sideways per line). Left of the path comes from the far strip,
+    right of it from the original edge; no pixel is blended, so there
+    is no ghosting or blur. Columns are cut first, then rows; the
+    result is scaled back to the original size.
+    """
+
+    name = 'Min-error cut'
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        cut = self._foldAxis(pixels, axis=1)                    # columns
+        cut = self._foldAxis(cut, axis=0)                       # rows
+        return OverlapCrossfade._resize(cut, width, height)
+
+    @classmethod
+    def _foldAxis(cls, pixels: Image, axis: int) -> Image:
+        view = np.moveaxis(pixels, axis, 1)
+        length = view.shape[1]
+        margin = max(2, length // 4)
+        kept = length - margin
+        if kept < 1:            # too short to overlap; already trivial
+            return pixels
+        far = view[:, kept:kept + margin]       # precedes the head on wrap
+        head = view[:, :margin]
+        out = view[:, :kept].copy()
+        boundary = cls.minimumCut(far, head)    # per line, in 1..margin-1
+        take = np.arange(margin)[None, :] < boundary[:, None]
+        out[:, :margin] = np.where(take[..., None], far, head)
+        return np.moveaxis(out, 1, axis)
+
+    @staticmethod
+    def minimumCut(a: Image, b: Image) -> np.ndarray:
+        """Per line i, the index c where the overlap switches from a to
+        b (columns < c from a). c stays in 1..margin-1, so the outer
+        columns always come from the side that continues the wrap, and
+        |c[i] - c[i-1]| <= 1."""
+        diff = a.astype(np.float64) - b.astype(np.float64)
+        error = (diff * diff).sum(axis=2)[:, 1:]    # cost of switching at c
+        lines, options = error.shape
+        total = error.copy()
+        back = np.zeros((lines, options), dtype=np.int64)
+        index = np.arange(options)
+        for i in range(1, lines):
+            prev = total[i - 1]
+            left = np.concatenate([[np.inf], prev[:-1]])
+            right = np.concatenate([prev[1:], [np.inf]])
+            choice = np.argmin(np.stack([prev, left, right]), axis=0)
+            back[i] = index + np.array([0, -1, 1])[choice]
+            total[i] += np.choose(choice, [prev, left, right])
+        path = np.empty(lines, dtype=np.int64)
+        path[-1] = np.argmin(total[-1])
+        for i in range(lines - 1, 0, -1):
+            path[i - 1] = back[i, path[i]]
+        return path + 1
+
+
 # Dropdown order in the texture editor.
-ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade()]
+ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
+              MinErrorCut()]
 
 
 def algorithmByName(name: str):
