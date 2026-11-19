@@ -33,7 +33,8 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGroupBox,
                              QToolTip, QVBoxLayout, QWidget)
 
 from modules.TextureEditor.PreFilters import FILTERS
-from modules.TextureEditor.SeamlessAlgorithms import ALGORITHMS
+from modules.TextureEditor.SeamlessAlgorithms import (ALGORITHMS,
+                                                      algorithmByName)
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
 CANVAS_SIZE = 256          # texture preview edge, pixels
@@ -63,6 +64,11 @@ def arrayToImage(rgb: np.ndarray) -> QImage:
     # copy(): the QImage must own its pixels, not borrow the array's.
     return QImage(bgra.data, width, height, width * 4,
                   QImage.Format_RGB32).copy()
+
+
+ORIGINAL_HINT = (
+    "The texture exactly as loaded, apart from the enabled pre-filters. "
+    "Its edges tile only if the file was already seamless.")
 
 
 def hintHtml(text: str) -> str:
@@ -161,11 +167,21 @@ class TextureEditorWindow(QWidget):
         self._saveButton.setEnabled(False)
         self._saveButton.clicked.connect(self._save)
 
+        # Each entry carries its hint: as the dropdown list's tooltips
+        # and on the (i) button, which follows the selection.
         self._seamlessBox = QComboBox()
         self._seamlessBox.addItem(TextureEditorModel.ORIGINAL)
         for algorithm in ALGORITHMS:
             self._seamlessBox.addItem(algorithm.name)
+        for index in range(self._seamlessBox.count()):
+            hint = self._algorithmHint(self._seamlessBox.itemText(index))
+            self._seamlessBox.setItemData(index, hintHtml(hint),
+                                          Qt.ToolTipRole)
+        self._algorithmInfo = InfoButton(ORIGINAL_HINT)
         self._seamlessBox.currentTextChanged.connect(self._applyAlgorithm)
+        self._seamlessBox.currentTextChanged.connect(
+            lambda name: self._algorithmInfo.setToolTip(
+                hintHtml(self._algorithmHint(name))))
 
         self._filterBoxes = []
         for prefilter in FILTERS:
@@ -244,10 +260,17 @@ class TextureEditorWindow(QWidget):
 
     def _algorithmGroup(self) -> QGroupBox:
         group = QGroupBox("Seamless algorithm")
-        column = QVBoxLayout()
-        column.addWidget(self._seamlessBox)
-        group.setLayout(column)
+        row = QHBoxLayout()
+        row.addWidget(self._seamlessBox, 1)
+        row.addWidget(self._algorithmInfo)
+        group.setLayout(row)
         return group
+
+    @staticmethod
+    def _algorithmHint(name: str) -> str:
+        if name == TextureEditorModel.ORIGINAL:
+            return ORIGINAL_HINT
+        return algorithmByName(name).description
 
     def _openCatalogTexture(self, name):
         if name:
