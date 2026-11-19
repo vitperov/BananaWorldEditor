@@ -89,6 +89,32 @@ class SeamlessAlgorithms(unittest.TestCase):
         values = {tuple(p) for p in source.reshape(-1, 3)}
         self.assertTrue(all(tuple(p) in values for p in folded.reshape(-1, 3)))
 
+    def test_periodic_poisson_keeps_interior_laplacian(self):
+        # The smooth remainder is harmonic away from the borders, so
+        # the periodic component has the exact interior Laplacian of
+        # the input (up to rounding): detail is untouched, not blurred.
+        source = noisy(40, 30, seed=3) // 2 + 64      # clipping-free
+        out = algorithmByName('Periodic Poisson').apply(source).astype(float)
+
+        def laplacian(a):
+            inner = a[2:-2, 2:-2]
+            return (a[1:-3, 2:-2] + a[3:-1, 2:-2] + a[2:-2, 1:-3]
+                    + a[2:-2, 3:-1] - 4.0 * inner)
+
+        residual = laplacian(out) - laplacian(source.astype(float))
+        self.assertLess(np.abs(residual).max(), 4.0)   # rounding only
+
+    def test_periodic_poisson_seam_matches_interior_step(self):
+        # On a ramp the tile should continue across the wrap as if it
+        # were interior: the jump falls from the full 0..255 swing to
+        # about one interior step of the source (the ramp itself moves
+        # into the smooth remainder, so the output is nearly flat).
+        source = gradient(32, 24)
+        out = algorithmByName('Periodic Poisson').apply(source).astype(float)
+        sourceStep = (np.abs(np.diff(source.astype(float), axis=1)).mean()
+                      + np.abs(np.diff(source.astype(float), axis=0)).mean()) / 2.0
+        self.assertLess(seamJump(out), 1.5 * sourceStep)
+
     def test_every_algorithm_is_described(self):
         for algorithm in ALGORITHMS:
             self.assertGreater(len(algorithm.description), 40, algorithm.name)

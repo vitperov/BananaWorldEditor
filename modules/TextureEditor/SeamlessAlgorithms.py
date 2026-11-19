@@ -219,9 +219,54 @@ class MinErrorCut:
         return path + 1
 
 
+class PeriodicPoisson:
+    """Moisan's periodic-plus-smooth decomposition (JMIV 2011): the
+    gradient-domain way to make a tile.
+
+    The image is split into a periodic component and a smooth remainder
+    that carries exactly the jump across the tile borders; the split is
+    the solution of a Poisson equation and is computed in closed form
+    with one FFT. Keeping the periodic component leaves every interior
+    gradient untouched (no blur, no ghosting, no doubled content) and
+    spreads the border mismatch smoothly over the whole image, so a
+    brightness or color difference between opposite edges disappears.
+    Structure that does not line up across the wrap stays misaligned.
+    """
+
+    name = 'Periodic Poisson'
+    description = (
+        "Evens out the color and brightness mismatch between opposite "
+        "edges by spreading it smoothly over the whole picture. Detail "
+        "stays exactly where it is: nothing is blurred, mirrored or "
+        "doubled. A pattern that does not line up across the edge stays "
+        "misaligned; enable the crop pre-filter for those.")
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        image = pixels.astype(np.float64)
+        # The border jump, as Moisan's boundary image v: what each
+        # border pixel gains from its wrap neighbor on the other side.
+        v = np.zeros_like(image)
+        v[0] += image[-1] - image[0]
+        v[-1] += image[0] - image[-1]
+        v[:, 0] += image[:, -1] - image[:, 0]
+        v[:, -1] += image[:, 0] - image[:, -1]
+        # Solve laplacian(smooth) = v under periodic boundaries: the
+        # periodic laplacian is diagonal in the Fourier basis.
+        fx = 2.0 * np.cos(2.0 * np.pi * np.arange(width) / width)
+        fy = 2.0 * np.cos(2.0 * np.pi * np.arange(height) / height)
+        denominator = (fy[:, None] + fx[None, :] - 4.0)[..., None]
+        spectrum = np.fft.fft2(v, axes=(0, 1))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            spectrum /= denominator
+        spectrum[0, 0] = 0.0        # the mean is kept by the periodic part
+        smooth = np.real(np.fft.ifft2(spectrum, axes=(0, 1)))
+        return np.clip(np.rint(image - smooth), 0.0, 255.0).astype(np.uint8)
+
+
 # Dropdown order in the texture editor.
 ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
-              MinErrorCut()]
+              MinErrorCut(), PeriodicPoisson()]
 
 
 def algorithmByName(name: str):
