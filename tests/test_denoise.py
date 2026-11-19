@@ -16,7 +16,8 @@ import numpy as np
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
-from modules.TextureEditor.PreFilters import Denoise, noiseSigma
+from modules.TextureEditor.PreFilters import (Denoise, gaussianBlurReflect,
+                                              noiseSigma)
 from test_period_crop import BRICK, MORTAR, PX, PY
 
 
@@ -39,6 +40,19 @@ def interior(width=200, height=150, margin=3):
     bx, by = (x + 11) % PX, (y + 5) % PY
     return ((bx >= margin) & (bx < PX - 4 - margin)
             & (by >= margin) & (by < PY - 3 - margin))
+
+
+def gravel(seed=2, size=128, scale=2.0):
+    """Dense pixel-scale detail: blurred noise posterized into flat
+    cells with sharp borders, like gravel or foliage. Every pixel is
+    close to an edge, so an edge-blind noise estimate is badly inflated
+    by the texture itself."""
+    rng = np.random.default_rng(seed)
+    base = gaussianBlurReflect(
+        rng.normal(size=(size, size, 1)).astype(np.float32), scale)[..., 0]
+    levels = np.quantile(base, np.linspace(0, 1, 9)[1:-1])
+    gray = np.digitize(base, levels) * 28.0 + 16
+    return np.repeat(gray[..., None], 3, axis=2).astype(np.uint8)
 
 
 class DenoiseTest(unittest.TestCase):
@@ -75,6 +89,48 @@ class DenoiseTest(unittest.TestCase):
         light = addNoise(cleanWall(), 2)
         out = Denoise().apply(light)
         self.assertLess(np.abs(out.astype(int) - light).mean(), 2.0)
+
+
+class DetailedTextureTest(unittest.TestCase):
+    """The failure mode of a mean-based noise estimate: texture detail
+    counted as noise, the whole picture blurred."""
+
+    @staticmethod
+    def edgeStep(image, reference):
+        edges = np.abs(np.diff(reference.astype(float).mean(axis=2),
+                               axis=1)) > 10
+        return np.abs(np.diff(image.astype(float).mean(axis=2),
+                              axis=1))[edges].mean()
+
+    def test_noise_level_sees_through_dense_detail(self):
+        clean = gravel()
+        noisy = addNoise(clean, 3, seed=9)
+        image = noisy.astype(np.float32)
+        level = Denoise.noiseLevel(image, image @ Denoise.LUMINANCE)
+        expected = 3 * np.linalg.norm(Denoise.LUMINANCE)
+        self.assertAlmostEqual(level, expected, delta=0.5)
+
+    def test_detailed_texture_edges_survive(self):
+        clean = gravel()
+        out = Denoise().apply(addNoise(clean, 3, seed=9))
+        self.assertGreater(self.edgeStep(out, clean),
+                           0.95 * self.edgeStep(clean, clean))
+
+    def test_barely_noisy_detailed_texture_untouched(self):
+        barely = addNoise(gravel(seed=4), 0.4, seed=5)
+        np.testing.assert_array_equal(Denoise().apply(barely), barely)
+
+    def test_monochrome_noisy_picture_still_denoised(self):
+        gray = cleanWall().astype(float).mean(axis=2)
+        clean = np.repeat(gray[..., None], 3, axis=2).astype(np.uint8)
+        noise = np.random.default_rng(0).normal(0, 12, gray.shape)
+        noisy = np.clip(gray + noise, 0, 255).astype(np.uint8)
+        noisy = np.repeat(noisy[..., None], 3, axis=2)
+        out = Denoise().apply(noisy)
+        flat = interior()
+        before = np.abs(noisy.astype(float) - clean)[flat].mean()
+        after = np.abs(out.astype(float) - clean)[flat].mean()
+        self.assertLess(after, before / 2.0)
 
 
 if __name__ == '__main__':
