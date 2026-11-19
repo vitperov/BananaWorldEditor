@@ -287,10 +287,123 @@ class PoissonCut:
         return MinErrorCut().apply(PeriodicPoisson().apply(pixels))
 
 
+class PatchQuilting:
+    """Efros-Freeman image quilting ("Image Quilting for Texture
+    Synthesis and Transfer", SIGGRAPH 2001), on a torus.
+
+    The canvas is covered by a grid of square blocks with overlapping
+    bands, filled in raster order with patches copied from random spots
+    of the source. Each patch is chosen among CANDIDATES random pulls
+    as the one that matches the already-placed pixels in its bands
+    best (smallest squared error; a small TOLERANCE keeps some variety
+    among near-ties), then joined along every band with the minimum
+    error boundary cut. The canvas is a torus: the last blocks of the
+    grid wrap over the first ones, get cut against them like any other
+    neighbor, and so the result tiles by construction. Since content
+    is reshuffled, a unique feature of the source no longer repeats in
+    a visible grid. Images too small for patches fall back to the
+    plain min-error cut.
+    """
+
+    name = 'Patch quilting'
+    description = (
+        "Rebuilds the texture from shuffled pieces of itself, joined "
+        "along best-matching cuts, so it tiles and a one-off stain or "
+        "crack no longer repeats in a visible grid. Good for stones, "
+        "grass, bark or dirt; regular patterns like bricks may lose "
+        "their alignment.")
+
+    MIN_SIZE = 48            # below this there is no room for patches
+    CANDIDATES = 64          # random patches tried per block
+    TOLERANCE = 1.05         # near-ties to the best patch stay in play
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        if min(height, width) < self.MIN_SIZE:
+            return MinErrorCut().apply(pixels)
+        rng = np.random.default_rng(1211)
+        block = min(height, width) // 3
+        overlap = max(4, block // 4)
+        rows = self._positions(height, block, overlap)
+        cols = self._positions(width, block, overlap)
+        canvas = np.zeros_like(pixels)
+        filled = np.zeros((height, width), bool)
+        for i in range(len(rows)):
+            for j in range(len(cols)):
+                self._place(canvas, filled, pixels, rng, block,
+                            rows, cols, i, j)
+        return canvas
+
+    @staticmethod
+    def _positions(length: int, block: int, overlap: int) -> list:
+        """Evenly spread block starts: consecutive blocks (and the last
+        wrapped over position 0) overlap by at least overlap - 1."""
+        count = -(-length // (block - overlap))        # ceil
+        return [round(k * length / count) for k in range(count)]
+
+    def _place(self, canvas, filled, pixels, rng, block, rows, cols, i, j):
+        height, width = canvas.shape[:2]
+        window = np.ix_((rows[i] + np.arange(block)) % height,
+                        (cols[j] + np.arange(block)) % width)
+        constrained = filled[window]
+        patch = self._bestPatch(pixels, rng, block,
+                                canvas[window], constrained)
+        keep = np.ones((block, block), bool)   # patch wins; cuts veto
+        existing = canvas[window].astype(np.float64)
+        span = np.arange(block)
+        cut = MinErrorCut.minimumCut
+        if i > 0:                              # top band: existing above
+            margin = rows[i - 1] + block - rows[i]
+            c = cut(np.swapaxes(existing[:margin], 0, 1),
+                    np.swapaxes(patch[:margin], 0, 1))
+            keep[:margin] &= span[:margin, None] >= c[None, :]
+        if j > 0:                              # left band: existing left
+            margin = cols[j - 1] + block - cols[j]
+            c = cut(existing[:, :margin], patch[:, :margin])
+            keep[:, :margin] &= span[None, :margin] >= c[:, None]
+        if j == len(cols) - 1:                 # wrap: existing right
+            margin = cols[-1] + block - width
+            c = cut(patch[:, -margin:], existing[:, -margin:])
+            keep[:, -margin:] &= span[None, :margin] < c[:, None]
+        if i == len(rows) - 1:                 # wrap: existing below
+            margin = rows[-1] + block - height
+            c = cut(np.swapaxes(patch[-margin:], 0, 1),
+                    np.swapaxes(existing[-margin:], 0, 1))
+            keep[-margin:] &= span[:margin, None] < c[None, :]
+        # The bands are always fully placed already, so the cuts only
+        # veto inside them and unfilled pixels are always taken.
+        canvas[window] = np.where(keep[..., None],
+                                  patch.astype(canvas.dtype),
+                                  canvas[window])
+        filled[window] = True
+
+    def _bestPatch(self, pixels, rng, block, existing, constrained):
+        """The candidate patch matching the filled pixels best, as
+        float64. The first block of all has nothing to match and is a
+        single random pull."""
+        height, width = pixels.shape[:2]
+        ys = rng.integers(0, height - block + 1, self.CANDIDATES)
+        xs = rng.integers(0, width - block + 1, self.CANDIDATES)
+        if not constrained.any():
+            return pixels[ys[0]:ys[0] + block,
+                          xs[0]:xs[0] + block].astype(np.float64)
+        target = existing.astype(np.float64)
+        costs = np.empty(self.CANDIDATES)
+        for k in range(self.CANDIDATES):
+            patch = pixels[ys[k]:ys[k] + block,
+                           xs[k]:xs[k] + block].astype(np.float64)
+            costs[k] = (((patch - target) ** 2).sum(axis=2)
+                        [constrained].sum())
+        ties = np.flatnonzero(costs <= costs.min() * self.TOLERANCE + 1e-9)
+        pick = ties[rng.integers(0, len(ties))]
+        return pixels[ys[pick]:ys[pick] + block,
+                      xs[pick]:xs[pick] + block].astype(np.float64)
+
+
 # Dropdown order in the texture editor.
 ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
               MinErrorCut(), PeriodicPoisson(),
-              PoissonCut()]
+              PoissonCut(), PatchQuilting()]
 
 
 def algorithmByName(name: str):

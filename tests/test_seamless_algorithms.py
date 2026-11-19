@@ -137,6 +137,47 @@ class SeamlessAlgorithms(unittest.TestCase):
             algorithmByName('Poisson + min-error cut').apply(source))
         self.assertLess(combined, cutOnly / 2.0)
 
+    @staticmethod
+    def stones(size=96, seed=3):
+        """Voronoi cells with dark joints: an irregular stone floor."""
+        rng = np.random.default_rng(seed)
+        y, x = np.mgrid[0:size, 0:size]
+        points = rng.uniform(0, size, (30, 2))
+        squared = ((y[..., None] - points[:, 0]) ** 2
+                   + (x[..., None] - points[:, 1]) ** 2)
+        cell = squared.argmin(-1)
+        squared.sort(-1)
+        joint = (np.sqrt(squared[..., 1]) - np.sqrt(squared[..., 0])) < 1.5
+        colors = rng.uniform(80, 180, (30, 3))
+        image = np.where(joint[..., None], 40.0, colors[cell])
+        return np.clip(image + rng.normal(0, 5, image.shape),
+                       0, 255).astype(np.uint8)
+
+    def test_quilting_tile_border_is_not_an_outlier(self):
+        # In a 2 x 2 tiling the join between copies should jump no more
+        # than the stone joints everywhere else do.
+        out = algorithmByName('Patch quilting').apply(self.stones())
+        big = np.tile(out.astype(float), (2, 2, 1))
+        columns = np.abs(np.diff(big, axis=1)).mean(axis=(0, 2))
+        rows = np.abs(np.diff(big, axis=0)).mean(axis=(1, 2))
+        self.assertLess(columns.max(), 3.0 * np.median(columns))
+        self.assertLess(rows.max(), 3.0 * np.median(rows))
+
+    def test_quilting_copies_source_pixels_deterministically(self):
+        source = self.stones()
+        algorithm = algorithmByName('Patch quilting')
+        out = algorithm.apply(source)
+        values = {tuple(p) for p in source.reshape(-1, 3)}
+        self.assertTrue(all(tuple(p) in values for p in out.reshape(-1, 3)))
+        np.testing.assert_array_equal(out, algorithm.apply(source))
+
+    def test_quilting_small_image_falls_back_to_the_cut(self):
+        from modules.TextureEditor.SeamlessAlgorithms import MinErrorCut
+        source = noisy(21, 13)
+        np.testing.assert_array_equal(
+            algorithmByName('Patch quilting').apply(source),
+            MinErrorCut().apply(source))
+
     def test_every_algorithm_is_described(self):
         for algorithm in ALGORITHMS:
             self.assertGreater(len(algorithm.description), 40, algorithm.name)
