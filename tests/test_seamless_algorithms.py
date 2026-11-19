@@ -115,6 +115,28 @@ class SeamlessAlgorithms(unittest.TestCase):
                       + np.abs(np.diff(source.astype(float), axis=0)).mean()) / 2.0
         self.assertLess(seamJump(out), 1.5 * sourceStep)
 
+    def test_poisson_cut_leaves_no_lighting_step(self):
+        # Fine texture under a strong lighting ramp: the cut alone keeps
+        # the bright/dark step along its path, Poisson first removes it.
+        from modules.TextureEditor.PreFilters import gaussianBlurReflect
+        rng = np.random.default_rng(3)
+        height, width = 96, 128
+        y, x = np.mgrid[0:height, 0:width]
+        light = (0.6 + 0.8 * x / width) * (0.8 + 0.4 * y / height)
+        texture = gaussianBlurReflect(rng.normal(
+            size=(height, width, 3)).astype(np.float32), 1.5) * 60 + 128
+        source = np.clip(texture * light[..., None], 0, 255).astype(np.uint8)
+
+        def worstStep(tile):
+            big = np.tile(tile.astype(float).mean(axis=2), (2, 2))
+            return max(np.abs(np.diff(big.mean(axis=0))).max(),
+                       np.abs(np.diff(big.mean(axis=1))).max())
+
+        cutOnly = worstStep(algorithmByName('Min-error cut').apply(source))
+        combined = worstStep(
+            algorithmByName('Poisson + min-error cut').apply(source))
+        self.assertLess(combined, cutOnly / 2.0)
+
     def test_every_algorithm_is_described(self):
         for algorithm in ALGORITHMS:
             self.assertGreater(len(algorithm.description), 40, algorithm.name)

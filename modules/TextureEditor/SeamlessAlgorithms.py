@@ -264,9 +264,33 @@ class PeriodicPoisson:
         return np.clip(np.rint(image - smooth), 0.0, 255.0).astype(np.uint8)
 
 
+class PoissonCut:
+    """Periodic Poisson, then the min-error cut.
+
+    The order matters. Poisson first removes the brightness and color
+    difference between opposite edges, so the two layers of the cut
+    overlap differ only in structure; the cut then picks the path where
+    the structure matches and no lighting step is left along it. The
+    other way round does nothing extra: the cut already makes the wrap
+    continuous, so Poisson finds no jump to remove, while the lighting
+    step stays inside the tile along the cut.
+    """
+
+    name = 'Poisson + min-error cut'
+    description = (
+        "For stones, bricks or grass photographed under uneven light. "
+        "First evens out the brightness between opposite edges, then "
+        "cuts the overlap along the path where the pattern matches "
+        "best, so neither a lighting step nor blur or ghosting is left.")
+
+    def apply(self, pixels: Image) -> Image:
+        return MinErrorCut().apply(PeriodicPoisson().apply(pixels))
+
+
 # Dropdown order in the texture editor.
 ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
-              MinErrorCut(), PeriodicPoisson()]
+              MinErrorCut(), PeriodicPoisson(),
+              PoissonCut()]
 
 
 def algorithmByName(name: str):
