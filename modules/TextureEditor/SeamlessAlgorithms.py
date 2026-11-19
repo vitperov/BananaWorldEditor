@@ -38,6 +38,11 @@ class MirrorFold:
     """
 
     name = 'Mirror fold'
+    description = (
+        "Reflects the right and bottom halves back over the left and "
+        "top, so opposite edges match exactly. Fast and keeps every "
+        "pixel sharp, but the result is symmetric and the mirror line "
+        "can show on regular patterns.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -60,6 +65,11 @@ class OffsetBlend:
     """
 
     name = 'Offset blend'
+    description = (
+        "Shifts the picture by half its size, which moves the old edges "
+        "to the middle, and fades between the two layers there. Keeps "
+        "the overall look, but busy textures can show faint double "
+        "images in the faded band.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -90,6 +100,11 @@ class OverlapCrossfade:
     """
 
     name = 'Overlap crossfade'
+    description = (
+        "Wraps a strip from the right and bottom over the opposite edge "
+        "and fades it in, like overlapping two prints. No mirroring and "
+        "nothing changes in the middle; the picture is stretched back by "
+        "a few percent, and the fade can look soft.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -150,6 +165,11 @@ class MinErrorCut:
     """
 
     name = 'Min-error cut'
+    description = (
+        "Wraps a strip like Overlap crossfade, but instead of fading it "
+        "cuts along the path where the two layers match best. No "
+        "ghosting or blur, so it suits stones, bricks and grass; a "
+        "strong lighting difference can leave a visible cut line.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]

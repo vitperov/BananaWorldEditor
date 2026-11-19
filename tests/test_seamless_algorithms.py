@@ -89,6 +89,10 @@ class SeamlessAlgorithms(unittest.TestCase):
         values = {tuple(p) for p in source.reshape(-1, 3)}
         self.assertTrue(all(tuple(p) in values for p in folded.reshape(-1, 3)))
 
+    def test_every_algorithm_is_described(self):
+        for algorithm in ALGORITHMS:
+            self.assertGreater(len(algorithm.description), 40, algorithm.name)
+
     def test_unique_names_and_lookup(self):
         names = [a.name for a in ALGORITHMS]
         self.assertEqual(len(names), len(set(names)))
