@@ -9,10 +9,11 @@
 # Layout: texture list | preview column | seamless check. The preview
 # column holds the fixed-size texture preview and, under it, the
 # pipeline controls top-down in run order: "Pre-filters" (checkboxes,
-# the fixed run order is internal), "Output shape" then "Seamless
-# algorithm". Filters and algorithms carry a user-facing hint, shown
-# as a tooltip on the control and on an (i) button next to it; clicking
-# (i) shows it. The shape entries speak for themselves. The seamless check takes all remaining window space, so
+# the fixed run order is internal), "Output shape", "Seamless
+# algorithm" then "Output size". Filters and algorithms carry a
+# user-facing hint, shown as a tooltip on the control and on an (i)
+# button next to it; clicking (i) shows it. The shape and size entries
+# speak for themselves. The seamless check takes all remaining window space, so
 # enlarging the window enlarges the tiled picture; a rectangular
 # texture tiles with its own proportions there.
 #
@@ -33,6 +34,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGroupBox,
                              QPushButton, QSizePolicy, QStyle, QToolButton,
                              QToolTip, QVBoxLayout, QWidget)
 
+from modules.TextureEditor.OutputSize import SIZES
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import (ALGORITHMS,
                                                       algorithmByName)
@@ -196,6 +198,12 @@ class TextureEditorWindow(QWidget):
         self._shapeBox.setCurrentText(self._model.shapeName)
         self._shapeBox.currentTextChanged.connect(self._applyShape)
 
+        self._sizeBox = QComboBox()
+        for size in SIZES:
+            self._sizeBox.addItem(size.name)
+        self._sizeBox.setCurrentText(self._model.sizeName)
+        self._sizeBox.currentTextChanged.connect(self._applySize)
+
         self._filterBoxes = []
         for prefilter in FILTERS:
             box = QCheckBox(prefilter.name)
@@ -237,6 +245,7 @@ class TextureEditorWindow(QWidget):
         previewColumn.addWidget(self._filtersGroup())
         previewColumn.addWidget(self._shapeGroup())
         previewColumn.addWidget(self._algorithmGroup())
+        previewColumn.addWidget(self._sizeGroup())
         previewColumn.addStretch(1)
 
         checkColumn = QVBoxLayout()
@@ -276,6 +285,13 @@ class TextureEditorWindow(QWidget):
         group = QGroupBox("Output shape")
         row = QHBoxLayout()
         row.addWidget(self._shapeBox)
+        group.setLayout(row)
+        return group
+
+    def _sizeGroup(self) -> QGroupBox:
+        group = QGroupBox("Output size")
+        row = QHBoxLayout()
+        row.addWidget(self._sizeBox)
         group.setLayout(row)
         return group
 
@@ -321,8 +337,8 @@ class TextureEditorWindow(QWidget):
         self._showImage(arrayToImage(self._model.current))
 
     def _fileText(self, image: QImage) -> str:
-        """Path and size; the new size too when a filter or the shape
-        changed it."""
+        """Path and size; the new size too when the pipeline changed
+        it."""
         height, width = self._model.original.shape[:2]
         text = "%s   %d x %d" % (os.path.relpath(self._model.filePath), width, height)
         if (image.width(), image.height()) != (width, height):
@@ -331,6 +347,10 @@ class TextureEditorWindow(QWidget):
 
     def _applyShape(self, name):
         self._model.setShape(name)
+        self._recompute()
+
+    def _applySize(self, name):
+        self._model.setSize(name)
         self._recompute()
 
     def _applyAlgorithm(self, name):
@@ -395,7 +415,7 @@ class TextureEditorWindow(QWidget):
 
     def _resetControls(self):
         """Mirror the model after open/save: no filters, Original. The
-        shape dropdown is a preference and stays as it is."""
+        shape and size dropdowns are preferences and stay as they are."""
         for widget in [self._seamlessBox] + self._filterBoxes:
             widget.blockSignals(True)
         self._seamlessBox.setCurrentIndex(0)
