@@ -10,10 +10,11 @@
 # properly; the other choice keeps the rectangle as it is.
 #
 # Same image format as SeamlessAlgorithms ((height, width, 3) uint8
-# array, pure function). `name` is the dropdown entry; keeps(height,
-# width) tells whether a picture of that size passes unchanged.
+# array, pure function). `name` is the dropdown entry; resultSize gives
+# the size a picture of the given size comes out at, keeps() whether it
+# passes unchanged.
 
-from typing import List
+from typing import List, Tuple
 
 from modules.TextureEditor.PreFilters import resizePeriodic
 from modules.TextureEditor.SeamlessAlgorithms import Image
@@ -26,6 +27,11 @@ class StretchToSquare:
     edge clamped resize would leave a step there."""
 
     name = 'Stretch to square'
+
+    @staticmethod
+    def resultSize(height: int, width: int) -> Tuple[int, int]:
+        edge = max(height, width)
+        return edge, edge
 
     @staticmethod
     def keeps(height: int, width: int) -> bool:
@@ -41,6 +47,10 @@ class StretchToSquare:
 
 class KeepShape:
     name = 'Keep original shape'
+
+    @staticmethod
+    def resultSize(height: int, width: int) -> Tuple[int, int]:
+        return height, width
 
     @staticmethod
     def keeps(height: int, width: int) -> bool:

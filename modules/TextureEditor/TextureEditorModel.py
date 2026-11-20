@@ -3,10 +3,10 @@
 #
 # State of the texture editor: the image being edited (a uint8 RGB array,
 # see SeamlessAlgorithms), the file it came from, the enabled
-# pre-filters, the output shape and the seamless conversion currently
-# applied.
+# pre-filters, the output shape, the seamless conversion and the output
+# size currently applied.
 # Pipeline: original -> enabled pre-filters (fixed order) -> shape
-# -> algorithm.
+# -> algorithm -> size.
 # No Qt dependencies; the window does the QImage/file work.
 #
 # Computing is split from state so it can run off the GUI thread:
@@ -17,6 +17,7 @@
 
 from typing import Callable, FrozenSet, Optional, Set
 
+from modules.TextureEditor.OutputSize import DEFAULT_SIZE, sizeByName
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import Image, algorithmByName
 from modules.TextureEditor.Shape import DEFAULT_SHAPE, shapeByName
@@ -30,31 +31,39 @@ class PipelineJob:
 
     def __init__(self, version: int, original: Image,
                  filterNames: FrozenSet[str], shapeName: str,
-                 algorithmName: str, cachedFiltered: Optional[Image]):
+                 algorithmName: str, sizeName: str,
+                 cachedFiltered: Optional[Image]):
         self.version = version
         self.filterNames = filterNames
         self.shapeName = shapeName
         self.algorithmName = algorithmName
+        self.sizeName = sizeName
         self._original = original
         self._cachedFiltered = cachedFiltered
         self.filtered: Optional[Image] = None
         self.current: Optional[Image] = None
 
     def steps(self, filtered: Optional[Image] = None):
-        """Step labels in run order. The shape step only appears when it
-        changes the picture; before the filters ran that is judged on
-        the original size (the crop may still change it), run() lists
-        the final steps once the filtered size is known."""
+        """Step labels in run order. The shape and size steps only
+        appear when they change the picture; before the filters ran
+        that is judged on the original size (the crop may still change
+        it), run() lists the final steps once the filtered size is
+        known."""
         names = []
         if self._cachedFiltered is None:
             names += [f.name for f in FILTERS if f.name in self.filterNames]
         sized = filtered if filtered is not None else self._cachedFiltered
         if sized is None:
             sized = self._original
-        if not shapeByName(self.shapeName).keeps(*sized.shape[:2]):
+        height, width = sized.shape[:2]
+        shape = shapeByName(self.shapeName)
+        if not shape.keeps(height, width):
             names.append(self.shapeName)
+        height, width = shape.resultSize(height, width)
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             names.append(self.algorithmName)
+        if not sizeByName(self.sizeName).keeps(height, width):
+            names.append(self.sizeName)
         return names
 
     def run(self, progress: Optional[Progress] = None):
@@ -84,6 +93,11 @@ class PipelineJob:
             report(self.algorithmName)
             pixels = algorithmByName(self.algorithmName).apply(pixels)
             step += 1
+        size = sizeByName(self.sizeName)
+        if not size.keeps(*pixels.shape[:2]):
+            report(self.sizeName)
+            pixels = size.apply(pixels)
+            step += 1
         self.current = pixels
         if progress:
             progress(step, len(steps), "Done")
@@ -100,8 +114,9 @@ class TextureEditorModel:
         self.current: Optional[Image] = None
         self.algorithmName = self.ORIGINAL
         self.enabledFilters: Set[str] = set()
-        # A preference rather than an edit: it survives open and save.
+        # Preferences rather than edits: they survive open and save.
         self.shapeName = DEFAULT_SHAPE
+        self.sizeName = DEFAULT_SIZE
         # Bumped on every state change; a job's result is accepted only
         # if its version is still current.
         self.version = 0
@@ -133,6 +148,10 @@ class TextureEditorModel:
         self.shapeName = name
         self.version += 1
 
+    def setSize(self, name: str):
+        self.sizeName = name
+        self.version += 1
+
     def setFilterEnabled(self, name: str, enabled: bool):
         if enabled:
             self.enabledFilters.add(name)
@@ -144,7 +163,8 @@ class TextureEditorModel:
         filters = frozenset(self.enabledFilters)
         cached = self._filtered if self._filteredFor == filters else None
         return PipelineJob(self.version, self.original, filters,
-                           self.shapeName, self.algorithmName, cached)
+                           self.shapeName, self.algorithmName,
+                           self.sizeName, cached)
 
     def acceptResult(self, job: PipelineJob) -> bool:
         if job.version != self.version:
@@ -164,7 +184,7 @@ class TextureEditorModel:
     def markSaved(self):
         """The current image was written to filePath: it is the new
         original, the filters and the conversion selection reset (they
-        are baked into the saved image). The shape stays selected."""
+        are baked into the saved image). Shape and size stay selected."""
         self.original = self.current
         self._reset()
 
@@ -174,7 +194,10 @@ class TextureEditorModel:
         self.version += 1
         self._filtered, self._filteredFor = self.original, frozenset()
         self.current = self.original
-        # A rectangular original to be squared is not the result yet:
-        # current stays stale until a job delivers it.
-        if shapeByName(self.shapeName).keeps(*self.original.shape[:2]):
+        # An original the shape or size would change is not the result
+        # yet: current stays stale until a job delivers it.
+        height, width = self.original.shape[:2]
+        shape = shapeByName(self.shapeName)
+        if (shape.keeps(height, width) and sizeByName(self.sizeName)
+                .keeps(*shape.resultSize(height, width))):
             self._currentVersion = self.version

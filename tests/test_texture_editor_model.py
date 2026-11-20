@@ -3,8 +3,9 @@
 #
 # Texture editor model: the pipeline result follows the selection, a
 # stale background job is rejected, the filtered image is reused when
-# only the shape or algorithm changes, and the shape stage squares a
-# rectangular picture between the filters and the algorithm.
+# only the shape, algorithm or size changes, the shape stage squares a
+# rectangular picture between the filters and the algorithm, and the
+# size stage resizes the result last.
 #
 # Run from the repository root:
 #   python3 -m unittest discover -s tests
@@ -20,6 +21,7 @@ sys.path.insert(0, REPO_ROOT)
 
 from modules.TextureEditor.PreFilters import LightingFlatten, applyFilters
 from modules.TextureEditor.SeamlessAlgorithms import MirrorFold
+from modules.TextureEditor.OutputSize import DEFAULT_SIZE, LongerSide, sizeByName
 from modules.TextureEditor.Shape import KeepShape, StretchToSquare
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
@@ -124,6 +126,40 @@ class TextureEditorModelTest(unittest.TestCase):
         self.assertTrue(model.isUpToDate())
         self.assertEqual(model.current.shape, (16, 24, 3))
         self.assertEqual(model.makeJob().steps(), [])
+
+    def test_size_runs_last(self):
+        model = loaded(picture(16, 24))
+        model.setAlgorithm(ALGORITHM)
+        model.setSize(sizeByName('256 px').name)
+        self.assertEqual(model.makeJob().steps(),
+                         [StretchToSquare.name, ALGORITHM, '256 px'])
+        model.recompute()
+        squared = MirrorFold().apply(StretchToSquare().apply(picture(16, 24)))
+        np.testing.assert_array_equal(model.current,
+                                      LongerSide(256).apply(squared))
+        self.assertEqual(model.current.shape, (256, 256, 3))
+
+    def test_size_keeps_rectangle_proportions(self):
+        model = loaded(picture(16, 24))
+        model.setShape(KeepShape.name)
+        model.setSize('512 px')
+        model.recompute()
+        self.assertEqual(model.current.shape, (341, 512, 3))
+
+    def test_matching_size_skips_the_step(self):
+        model = loaded(picture(256))
+        self.assertEqual(model.sizeName, DEFAULT_SIZE)
+        model.setSize('256 px')
+        self.assertEqual(model.makeJob().steps(), [])
+        model.recompute()
+        self.assertIs(model.current, model.original)
+
+    def test_downscale_averages_and_keeps_wrap(self):
+        tile = np.zeros((64, 64, 3), np.uint8)
+        tile[:, ::2] = 200                       # 1 px stripes, mean 100
+        out = LongerSide(32).apply(tile)
+        self.assertEqual(out.shape, (32, 32, 3))
+        self.assertTrue(np.all(out == 100))
 
     def test_save_bakes_and_resets(self):
         model = loaded()
