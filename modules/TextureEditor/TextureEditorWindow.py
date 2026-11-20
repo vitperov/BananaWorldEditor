@@ -414,14 +414,17 @@ class TextureEditorWindow(QWidget):
         super().closeEvent(event)
 
     def _resetControls(self):
-        """Mirror the model after open/save: no filters, Original. The
-        shape and size dropdowns are preferences and stay as they are."""
-        for widget in [self._seamlessBox] + self._filterBoxes:
+        """Mirror the model after open/save: no filters, Original,
+        default shape and size."""
+        boxes = [self._seamlessBox, self._shapeBox, self._sizeBox]
+        for widget in boxes + self._filterBoxes:
             widget.blockSignals(True)
         self._seamlessBox.setCurrentIndex(0)
+        self._shapeBox.setCurrentText(self._model.shapeName)
+        self._sizeBox.setCurrentText(self._model.sizeName)
         for box in self._filterBoxes:
             box.setChecked(False)
-        for widget in [self._seamlessBox] + self._filterBoxes:
+        for widget in boxes + self._filterBoxes:
             widget.blockSignals(False)
 
     def _showImage(self, image: QImage):
