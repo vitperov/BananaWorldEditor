@@ -114,7 +114,6 @@ class TextureEditorModel:
         self.current: Optional[Image] = None
         self.algorithmName = self.ORIGINAL
         self.enabledFilters: Set[str] = set()
-        # Preferences rather than edits: they survive open and save.
         self.shapeName = DEFAULT_SHAPE
         self.sizeName = DEFAULT_SIZE
         # Bumped on every state change; a job's result is accepted only
@@ -184,20 +183,19 @@ class TextureEditorModel:
     def markSaved(self):
         """The current image was written to filePath: it is the new
         original, the filters and the conversion selection reset (they
-        are baked into the saved image). Shape and size stay selected."""
+        are baked into the saved image)."""
         self.original = self.current
         self._reset()
 
     def _reset(self):
         self.algorithmName = self.ORIGINAL
         self.enabledFilters = set()
+        self.shapeName = DEFAULT_SHAPE
+        self.sizeName = DEFAULT_SIZE
         self.version += 1
         self._filtered, self._filteredFor = self.original, frozenset()
         self.current = self.original
-        # An original the shape or size would change is not the result
-        # yet: current stays stale until a job delivers it.
-        height, width = self.original.shape[:2]
-        shape = shapeByName(self.shapeName)
-        if (shape.keeps(height, width) and sizeByName(self.sizeName)
-                .keeps(*shape.resultSize(height, width))):
+        # A rectangular original is not the result yet (the default
+        # shape squares it): current stays stale until a job delivers it.
+        if shapeByName(self.shapeName).keeps(*self.original.shape[:2]):
             self._currentVersion = self.version

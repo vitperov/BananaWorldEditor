@@ -118,14 +118,14 @@ class TextureEditorModelTest(unittest.TestCase):
     def test_square_original_is_up_to_date_on_open(self):
         self.assertTrue(loaded().isUpToDate())
 
-    def test_keep_shape_survives_open(self):
+    def test_open_resets_shape_and_size(self):
         model = loaded()
         model.setShape(KeepShape.name)
-        model.open(picture(16, 24), 'other.png')
-        self.assertEqual(model.shapeName, KeepShape.name)
+        model.setSize('256 px')
+        model.open(picture(), 'other.png')
+        self.assertEqual(model.shapeName, StretchToSquare.name)
+        self.assertEqual(model.sizeName, DEFAULT_SIZE)
         self.assertTrue(model.isUpToDate())
-        self.assertEqual(model.current.shape, (16, 24, 3))
-        self.assertEqual(model.makeJob().steps(), [])
 
     def test_size_runs_last(self):
         model = loaded(picture(16, 24))
@@ -166,9 +166,11 @@ class TextureEditorModelTest(unittest.TestCase):
         model.setFilterEnabled(FILTER, True)
         model.recompute()
         result = model.current
+        model.setSize('256 px')
         model.markSaved()
         self.assertIs(model.original, result)
         self.assertEqual(model.enabledFilters, set())
+        self.assertEqual(model.sizeName, DEFAULT_SIZE)
         self.assertTrue(model.isUpToDate())
 
 
