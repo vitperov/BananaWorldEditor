@@ -149,17 +149,32 @@ def resizePeriodic(pixels: Image, height: int, width: int) -> Image:
     """Bilinear resize of a tileable picture: pixel centres map onto
     pixel centres and the interpolation wraps around, so the pattern
     period scales exactly onto the new size and the wrap seam stays
-    continuous (an edge-clamped resize would leave a step there)."""
+    continuous (an edge-clamped resize would leave a step there).
+
+    Horizontal pass first, on the source rows (few of them when
+    upscaling); the vertical pass then blends whole rows, in chunks so
+    the temporaries stay cache-sized rather than full 4K planes."""
     def axis(source, target):
         pos = (np.arange(target) + 0.5) * source / target - 0.5
         low = np.floor(pos).astype(int)
-        return low % source, (low + 1) % source, (pos - low)[..., None]
+        return low % source, (low + 1) % source, (pos - low).astype(np.float32)
     y0, y1, wy = axis(pixels.shape[0], height)
     x0, x1, wx = axis(pixels.shape[1], width)
     rows = pixels.astype(np.float32)
-    rows = rows[:, x0] * (1 - wx) + rows[:, x1] * wx
-    out = rows[y0] * (1 - wy[:, None]) + rows[y1] * wy[:, None]
-    return toUint8(out)
+    # take() keeps C order (plain indexing would gather in F order and
+    # make every row blend below a strided copy).
+    across = np.take(rows, x0, axis=1)
+    across *= (1 - wx)[None, :, None]
+    across += np.take(rows, x1, axis=1) * wx[None, :, None]
+    out = np.empty((height, width, pixels.shape[2]), np.uint8)
+    chunk = max(1, (1 << 20) // max(1, width * pixels.shape[2]))
+    for start in range(0, height, chunk):
+        stop = min(height, start + chunk)
+        block = across[y0[start:stop]]
+        block *= (1 - wy[start:stop])[:, None, None]
+        block += across[y1[start:stop]] * wy[start:stop, None, None]
+        out[start:stop] = toUint8(block)
+    return out
 
 
 def subpixelMinimum(values: np.ndarray, index: int) -> float:
