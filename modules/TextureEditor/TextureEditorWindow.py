@@ -10,9 +10,9 @@
 # column holds the fixed-size texture preview and, under it, the
 # pipeline controls top-down in run order: "Pre-filters" (checkboxes,
 # the fixed run order is internal), "Output shape" then "Seamless
-# algorithm". Each option's user-facing hint (stored with the option)
-# is a tooltip on the control and on an (i) button next to it; clicking
-# (i) shows it. The seamless check takes all remaining window space, so
+# algorithm". Filters and algorithms carry a user-facing hint, shown
+# as a tooltip on the control and on an (i) button next to it; clicking
+# (i) shows it. The shape entries speak for themselves. The seamless check takes all remaining window space, so
 # enlarging the window enlarges the tiled picture; a rectangular
 # texture tiles with its own proportions there.
 #
@@ -36,7 +36,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGroupBox,
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import (ALGORITHMS,
                                                       algorithmByName)
-from modules.TextureEditor.Shape import SHAPES, shapeByName
+from modules.TextureEditor.Shape import SHAPES
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
 CANVAS_SIZE = 256          # texture preview edge, pixels
@@ -193,15 +193,8 @@ class TextureEditorWindow(QWidget):
         self._shapeBox = QComboBox()
         for shape in SHAPES:
             self._shapeBox.addItem(shape.name)
-            self._shapeBox.setItemData(self._shapeBox.count() - 1,
-                                       hintHtml(shape.description),
-                                       Qt.ToolTipRole)
         self._shapeBox.setCurrentText(self._model.shapeName)
-        self._shapeInfo = InfoButton(shapeByName(self._model.shapeName).description)
         self._shapeBox.currentTextChanged.connect(self._applyShape)
-        self._shapeBox.currentTextChanged.connect(
-            lambda name: self._shapeInfo.setToolTip(
-                hintHtml(shapeByName(name).description)))
 
         self._filterBoxes = []
         for prefilter in FILTERS:
@@ -282,8 +275,7 @@ class TextureEditorWindow(QWidget):
     def _shapeGroup(self) -> QGroupBox:
         group = QGroupBox("Output shape")
         row = QHBoxLayout()
-        row.addWidget(self._shapeBox, 1)
-        row.addWidget(self._shapeInfo)
+        row.addWidget(self._shapeBox)
         group.setLayout(row)
         return group
 
