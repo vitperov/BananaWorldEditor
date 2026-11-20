@@ -3,8 +3,10 @@
 #
 # State of the texture editor: the image being edited (a uint8 RGB array,
 # see SeamlessAlgorithms), the file it came from, the enabled
-# pre-filters and the seamless conversion currently applied.
-# Pipeline: original -> enabled pre-filters (fixed order) -> algorithm.
+# pre-filters, the output shape and the seamless conversion currently
+# applied.
+# Pipeline: original -> enabled pre-filters (fixed order) -> shape
+# -> algorithm.
 # No Qt dependencies; the window does the QImage/file work.
 #
 # Computing is split from state so it can run off the GUI thread:
@@ -17,6 +19,7 @@ from typing import Callable, FrozenSet, Optional, Set
 
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import Image, algorithmByName
+from modules.TextureEditor.Shape import DEFAULT_SHAPE, shapeByName
 
 # progress(stepIndex, stepCount, stepLabel), called before each step.
 Progress = Callable[[int, int, str], None]
@@ -26,10 +29,11 @@ class PipelineJob:
     """One run of the pipeline on a snapshot of the model state."""
 
     def __init__(self, version: int, original: Image,
-                 filterNames: FrozenSet[str], algorithmName: str,
-                 cachedFiltered: Optional[Image]):
+                 filterNames: FrozenSet[str], shapeName: str,
+                 algorithmName: str, cachedFiltered: Optional[Image]):
         self.version = version
         self.filterNames = filterNames
+        self.shapeName = shapeName
         self.algorithmName = algorithmName
         self._original = original
         self._cachedFiltered = cachedFiltered
@@ -40,6 +44,8 @@ class PipelineJob:
         names = []
         if self._cachedFiltered is None:
             names += [f.name for f in FILTERS if f.name in self.filterNames]
+        if self.shapeName != DEFAULT_SHAPE:
+            names.append(self.shapeName)
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             names.append(self.algorithmName)
         return names
@@ -61,6 +67,10 @@ class PipelineJob:
                     pixels = prefilter.apply(pixels)
                     step += 1
         self.filtered = pixels
+        if self.shapeName != DEFAULT_SHAPE:
+            report(self.shapeName)
+            pixels = shapeByName(self.shapeName).apply(pixels)
+            step += 1
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             report(self.algorithmName)
             pixels = algorithmByName(self.algorithmName).apply(pixels)
@@ -81,6 +91,8 @@ class TextureEditorModel:
         self.current: Optional[Image] = None
         self.algorithmName = self.ORIGINAL
         self.enabledFilters: Set[str] = set()
+        # A preference rather than an edit: it survives open and save.
+        self.shapeName = DEFAULT_SHAPE
         # Bumped on every state change; a job's result is accepted only
         # if its version is still current.
         self.version = 0
@@ -108,6 +120,10 @@ class TextureEditorModel:
         self.algorithmName = name
         self.version += 1
 
+    def setShape(self, name: str):
+        self.shapeName = name
+        self.version += 1
+
     def setFilterEnabled(self, name: str, enabled: bool):
         if enabled:
             self.enabledFilters.add(name)
@@ -119,7 +135,7 @@ class TextureEditorModel:
         filters = frozenset(self.enabledFilters)
         cached = self._filtered if self._filteredFor == filters else None
         return PipelineJob(self.version, self.original, filters,
-                           self.algorithmName, cached)
+                           self.shapeName, self.algorithmName, cached)
 
     def acceptResult(self, job: PipelineJob) -> bool:
         if job.version != self.version:
@@ -139,7 +155,7 @@ class TextureEditorModel:
     def markSaved(self):
         """The current image was written to filePath: it is the new
         original, the filters and the conversion selection reset (they
-        are baked into the saved image)."""
+        are baked into the saved image). The shape stays selected."""
         self.original = self.current
         self._reset()
 
@@ -149,4 +165,8 @@ class TextureEditorModel:
         self.version += 1
         self._filtered, self._filteredFor = self.original, frozenset()
         self.current = self.original
-        self._currentVersion = self.version
+        # With a shape selected a rectangular original is not the
+        # result yet: current stays stale until a job delivers it.
+        height, width = self.original.shape[:2]
+        if self.shapeName == DEFAULT_SHAPE or height == width:
+            self._currentVersion = self.version

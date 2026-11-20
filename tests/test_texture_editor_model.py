@@ -2,8 +2,9 @@
 # Copyright (c) 2022-2026 Vitaly Perov
 #
 # Texture editor model: the pipeline result follows the selection, a
-# stale background job is rejected, and the filtered image is reused
-# when only the algorithm changes.
+# stale background job is rejected, the filtered image is reused when
+# only the shape or algorithm changes, and the shape stage squares a
+# rectangular picture between the filters and the algorithm.
 #
 # Run from the repository root:
 #   python3 -m unittest discover -s tests
@@ -19,20 +20,21 @@ sys.path.insert(0, REPO_ROOT)
 
 from modules.TextureEditor.PreFilters import LightingFlatten, applyFilters
 from modules.TextureEditor.SeamlessAlgorithms import MirrorFold
+from modules.TextureEditor.Shape import DEFAULT_SHAPE, StretchToSquare
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
 FILTER = LightingFlatten.name
 ALGORITHM = MirrorFold.name
 
 
-def picture(size=16):
-    y, x = np.mgrid[0:size, 0:size]
+def picture(size=16, width=None):
+    y, x = np.mgrid[0:size, 0:(width or size)]
     return np.stack([x * 15, y * 15, (x + y) * 7], axis=-1).astype(np.uint8)
 
 
-def loaded():
+def loaded(image=None):
     model = TextureEditorModel()
-    model.open(picture(), 'unused.png')
+    model.open(picture() if image is None else image, 'unused.png')
     return model
 
 
@@ -76,6 +78,42 @@ class TextureEditorModelTest(unittest.TestCase):
         model.makeJob().run(lambda i, n, label: calls.append((i, n, label)))
         self.assertEqual(calls, [(0, 2, FILTER), (1, 2, ALGORITHM),
                                  (2, 2, "Done")])
+
+    def test_shape_runs_between_filters_and_algorithm(self):
+        image = picture(16, 24)
+        model = loaded(image)
+        model.setFilterEnabled(FILTER, True)
+        model.setShape(StretchToSquare.name)
+        model.setAlgorithm(ALGORITHM)
+        self.assertEqual(model.makeJob().steps(),
+                         [FILTER, StretchToSquare.name, ALGORITHM])
+        model.recompute()
+        squared = StretchToSquare().apply(applyFilters(image, {FILTER}))
+        self.assertEqual(squared.shape, (24, 24, 3))
+        np.testing.assert_array_equal(model.current,
+                                      MirrorFold().apply(squared))
+
+    def test_shape_change_reuses_filtered(self):
+        model = loaded()
+        model.setFilterEnabled(FILTER, True)
+        model.recompute()
+        model.setShape(StretchToSquare.name)
+        self.assertEqual(model.makeJob().steps(), [StretchToSquare.name])
+
+    def test_default_shape_keeps_rectangle(self):
+        model = loaded(picture(16, 24))
+        self.assertEqual(model.shapeName, DEFAULT_SHAPE)
+        self.assertTrue(model.isUpToDate())
+        self.assertEqual(model.current.shape, (16, 24, 3))
+
+    def test_shape_survives_open_and_is_applied(self):
+        model = loaded()
+        model.setShape(StretchToSquare.name)
+        model.open(picture(16, 24), 'other.png')
+        self.assertEqual(model.shapeName, StretchToSquare.name)
+        self.assertFalse(model.isUpToDate())
+        model.recompute()
+        self.assertEqual(model.current.shape, (24, 24, 3))
 
     def test_save_bakes_and_resets(self):
         model = loaded()
