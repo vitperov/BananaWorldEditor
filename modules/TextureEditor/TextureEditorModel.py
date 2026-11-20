@@ -40,11 +40,18 @@ class PipelineJob:
         self.filtered: Optional[Image] = None
         self.current: Optional[Image] = None
 
-    def steps(self):
+    def steps(self, filtered: Optional[Image] = None):
+        """Step labels in run order. The shape step only appears when it
+        changes the picture; before the filters ran that is judged on
+        the original size (the crop may still change it), run() lists
+        the final steps once the filtered size is known."""
         names = []
         if self._cachedFiltered is None:
             names += [f.name for f in FILTERS if f.name in self.filterNames]
-        if self.shapeName != DEFAULT_SHAPE:
+        sized = filtered if filtered is not None else self._cachedFiltered
+        if sized is None:
+            sized = self._original
+        if not shapeByName(self.shapeName).keeps(*sized.shape[:2]):
             names.append(self.shapeName)
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             names.append(self.algorithmName)
@@ -67,9 +74,11 @@ class PipelineJob:
                     pixels = prefilter.apply(pixels)
                     step += 1
         self.filtered = pixels
-        if self.shapeName != DEFAULT_SHAPE:
+        steps = self.steps(pixels)
+        shape = shapeByName(self.shapeName)
+        if not shape.keeps(*pixels.shape[:2]):
             report(self.shapeName)
-            pixels = shapeByName(self.shapeName).apply(pixels)
+            pixels = shape.apply(pixels)
             step += 1
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             report(self.algorithmName)
@@ -165,8 +174,7 @@ class TextureEditorModel:
         self.version += 1
         self._filtered, self._filteredFor = self.original, frozenset()
         self.current = self.original
-        # With a shape selected a rectangular original is not the
-        # result yet: current stays stale until a job delivers it.
-        height, width = self.original.shape[:2]
-        if self.shapeName == DEFAULT_SHAPE or height == width:
+        # A rectangular original to be squared is not the result yet:
+        # current stays stale until a job delivers it.
+        if shapeByName(self.shapeName).keeps(*self.original.shape[:2]):
             self._currentVersion = self.version

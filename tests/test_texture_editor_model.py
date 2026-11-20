@@ -20,7 +20,7 @@ sys.path.insert(0, REPO_ROOT)
 
 from modules.TextureEditor.PreFilters import LightingFlatten, applyFilters
 from modules.TextureEditor.SeamlessAlgorithms import MirrorFold
-from modules.TextureEditor.Shape import DEFAULT_SHAPE, StretchToSquare
+from modules.TextureEditor.Shape import KeepShape, StretchToSquare
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
 FILTER = LightingFlatten.name
@@ -94,26 +94,36 @@ class TextureEditorModelTest(unittest.TestCase):
                                       MirrorFold().apply(squared))
 
     def test_shape_change_reuses_filtered(self):
-        model = loaded()
+        model = loaded(picture(16, 24))
+        model.setShape(KeepShape.name)
         model.setFilterEnabled(FILTER, True)
         model.recompute()
         model.setShape(StretchToSquare.name)
         self.assertEqual(model.makeJob().steps(), [StretchToSquare.name])
 
-    def test_default_shape_keeps_rectangle(self):
-        model = loaded(picture(16, 24))
-        self.assertEqual(model.shapeName, DEFAULT_SHAPE)
-        self.assertTrue(model.isUpToDate())
-        self.assertEqual(model.current.shape, (16, 24, 3))
-
-    def test_shape_survives_open_and_is_applied(self):
+    def test_square_picture_skips_shape_step(self):
         model = loaded()
-        model.setShape(StretchToSquare.name)
-        model.open(picture(16, 24), 'other.png')
+        model.setAlgorithm(ALGORITHM)
+        self.assertEqual(model.makeJob().steps(), [ALGORITHM])
+
+    def test_default_squares_rectangle_on_open(self):
+        model = loaded(picture(16, 24))
         self.assertEqual(model.shapeName, StretchToSquare.name)
         self.assertFalse(model.isUpToDate())
         model.recompute()
         self.assertEqual(model.current.shape, (24, 24, 3))
+
+    def test_square_original_is_up_to_date_on_open(self):
+        self.assertTrue(loaded().isUpToDate())
+
+    def test_keep_shape_survives_open(self):
+        model = loaded()
+        model.setShape(KeepShape.name)
+        model.open(picture(16, 24), 'other.png')
+        self.assertEqual(model.shapeName, KeepShape.name)
+        self.assertTrue(model.isUpToDate())
+        self.assertEqual(model.current.shape, (16, 24, 3))
+        self.assertEqual(model.makeJob().steps(), [])
 
     def test_save_bakes_and_resets(self):
         model = loaded()
