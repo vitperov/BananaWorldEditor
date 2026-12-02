@@ -38,6 +38,11 @@ class MirrorFold:
     """
 
     name = 'Mirror fold'
+    description = (
+        "Reflects the right and bottom halves back over the left and "
+        "top, so opposite edges match exactly. Fast and keeps every "
+        "pixel sharp, but the result is symmetric and the mirror line "
+        "can show on regular patterns.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -60,6 +65,11 @@ class OffsetBlend:
     """
 
     name = 'Offset blend'
+    description = (
+        "Shifts the picture by half its size, which moves the old edges "
+        "to the middle, and fades between the two layers there. Keeps "
+        "the overall look, but busy textures can show faint double "
+        "images in the faded band.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -90,6 +100,11 @@ class OverlapCrossfade:
     """
 
     name = 'Overlap crossfade'
+    description = (
+        "Wraps a strip from the right and bottom over the opposite edge "
+        "and fades it in, like overlapping two prints. No mirroring and "
+        "nothing changes in the middle; the picture is stretched back by "
+        "a few percent, and the fade can look soft.")
 
     def apply(self, pixels: Image) -> Image:
         height, width = pixels.shape[:2]
@@ -135,8 +150,260 @@ class OverlapCrossfade:
         return _lerp(across[y0], across[y1], ty[:, None, None])
 
 
+class MinErrorCut:
+    """Efros-Freeman minimum error boundary cut ("Image Quilting",
+    SIGGRAPH 2001), applied to the tile wrap.
+
+    As in Overlap crossfade, a quarter-size strip from the right/bottom
+    is laid over the left/top edge, but instead of fading the two
+    layers, the overlap is split along the path of least squared
+    difference (dynamic programming, the path moves at most one pixel
+    sideways per line). Left of the path comes from the far strip,
+    right of it from the original edge; no pixel is blended, so there
+    is no ghosting or blur. Columns are cut first, then rows; the
+    result is scaled back to the original size.
+    """
+
+    name = 'Min-error cut'
+    description = (
+        "Wraps a strip like Overlap crossfade, but instead of fading it "
+        "cuts along the path where the two layers match best. No "
+        "ghosting or blur, so it suits stones, bricks and grass; a "
+        "strong lighting difference can leave a visible cut line.")
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        cut = self._foldAxis(pixels, axis=1)                    # columns
+        cut = self._foldAxis(cut, axis=0)                       # rows
+        return OverlapCrossfade._resize(cut, width, height)
+
+    @classmethod
+    def _foldAxis(cls, pixels: Image, axis: int) -> Image:
+        view = np.moveaxis(pixels, axis, 1)
+        length = view.shape[1]
+        margin = max(2, length // 4)
+        kept = length - margin
+        if kept < 1:            # too short to overlap; already trivial
+            return pixels
+        far = view[:, kept:kept + margin]       # precedes the head on wrap
+        head = view[:, :margin]
+        out = view[:, :kept].copy()
+        boundary = cls.minimumCut(far, head)    # per line, in 1..margin-1
+        take = np.arange(margin)[None, :] < boundary[:, None]
+        out[:, :margin] = np.where(take[..., None], far, head)
+        return np.moveaxis(out, 1, axis)
+
+    @staticmethod
+    def minimumCut(a: Image, b: Image) -> np.ndarray:
+        """Per line i, the index c where the overlap switches from a to
+        b (columns < c from a). c stays in 1..margin-1, so the outer
+        columns always come from the side that continues the wrap, and
+        |c[i] - c[i-1]| <= 1."""
+        diff = a.astype(np.float64) - b.astype(np.float64)
+        error = (diff * diff).sum(axis=2)[:, 1:]    # cost of switching at c
+        lines, options = error.shape
+        total = error.copy()
+        back = np.zeros((lines, options), dtype=np.int64)
+        index = np.arange(options)
+        for i in range(1, lines):
+            prev = total[i - 1]
+            left = np.concatenate([[np.inf], prev[:-1]])
+            right = np.concatenate([prev[1:], [np.inf]])
+            choice = np.argmin(np.stack([prev, left, right]), axis=0)
+            back[i] = index + np.array([0, -1, 1])[choice]
+            total[i] += np.choose(choice, [prev, left, right])
+        path = np.empty(lines, dtype=np.int64)
+        path[-1] = np.argmin(total[-1])
+        for i in range(lines - 1, 0, -1):
+            path[i - 1] = back[i, path[i]]
+        return path + 1
+
+
+class PeriodicPoisson:
+    """Moisan's periodic-plus-smooth decomposition (JMIV 2011): the
+    gradient-domain way to make a tile.
+
+    The image is split into a periodic component and a smooth remainder
+    that carries exactly the jump across the tile borders; the split is
+    the solution of a Poisson equation and is computed in closed form
+    with one FFT. Keeping the periodic component leaves every interior
+    gradient untouched (no blur, no ghosting, no doubled content) and
+    spreads the border mismatch smoothly over the whole image, so a
+    brightness or color difference between opposite edges disappears.
+    Structure that does not line up across the wrap stays misaligned.
+    """
+
+    name = 'Periodic Poisson'
+    description = (
+        "Evens out the color and brightness mismatch between opposite "
+        "edges by spreading it smoothly over the whole picture. Detail "
+        "stays exactly where it is: nothing is blurred, mirrored or "
+        "doubled. A pattern that does not line up across the edge stays "
+        "misaligned; enable the crop pre-filter for those.")
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        image = pixels.astype(np.float64)
+        # The border jump, as Moisan's boundary image v: what each
+        # border pixel gains from its wrap neighbor on the other side.
+        v = np.zeros_like(image)
+        v[0] += image[-1] - image[0]
+        v[-1] += image[0] - image[-1]
+        v[:, 0] += image[:, -1] - image[:, 0]
+        v[:, -1] += image[:, 0] - image[:, -1]
+        # Solve laplacian(smooth) = v under periodic boundaries: the
+        # periodic laplacian is diagonal in the Fourier basis.
+        fx = 2.0 * np.cos(2.0 * np.pi * np.arange(width) / width)
+        fy = 2.0 * np.cos(2.0 * np.pi * np.arange(height) / height)
+        denominator = (fy[:, None] + fx[None, :] - 4.0)[..., None]
+        spectrum = np.fft.fft2(v, axes=(0, 1))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            spectrum /= denominator
+        spectrum[0, 0] = 0.0        # the mean is kept by the periodic part
+        smooth = np.real(np.fft.ifft2(spectrum, axes=(0, 1)))
+        return np.clip(np.rint(image - smooth), 0.0, 255.0).astype(np.uint8)
+
+
+class PoissonCut:
+    """Periodic Poisson, then the min-error cut.
+
+    The order matters. Poisson first removes the brightness and color
+    difference between opposite edges, so the two layers of the cut
+    overlap differ only in structure; the cut then picks the path where
+    the structure matches and no lighting step is left along it. The
+    other way round does nothing extra: the cut already makes the wrap
+    continuous, so Poisson finds no jump to remove, while the lighting
+    step stays inside the tile along the cut.
+    """
+
+    name = 'Poisson + min-error cut'
+    description = (
+        "For stones, bricks or grass photographed under uneven light. "
+        "First evens out the brightness between opposite edges, then "
+        "cuts the overlap along the path where the pattern matches "
+        "best, so neither a lighting step nor blur or ghosting is left.")
+
+    def apply(self, pixels: Image) -> Image:
+        return MinErrorCut().apply(PeriodicPoisson().apply(pixels))
+
+
+class PatchQuilting:
+    """Efros-Freeman image quilting ("Image Quilting for Texture
+    Synthesis and Transfer", SIGGRAPH 2001), on a torus.
+
+    The canvas is covered by a grid of square blocks with overlapping
+    bands, filled in raster order with patches copied from random spots
+    of the source. Each patch is chosen among CANDIDATES random pulls
+    as the one that matches the already-placed pixels in its bands
+    best (smallest squared error; a small TOLERANCE keeps some variety
+    among near-ties), then joined along every band with the minimum
+    error boundary cut. The canvas is a torus: the last blocks of the
+    grid wrap over the first ones, get cut against them like any other
+    neighbor, and so the result tiles by construction. Since content
+    is reshuffled, a unique feature of the source no longer repeats in
+    a visible grid. Images too small for patches fall back to the
+    plain min-error cut.
+    """
+
+    name = 'Patch quilting'
+    description = (
+        "Rebuilds the texture from shuffled pieces of itself, joined "
+        "along best-matching cuts, so it tiles and a one-off stain or "
+        "crack no longer repeats in a visible grid. Good for stones, "
+        "grass, bark or dirt; regular patterns like bricks may lose "
+        "their alignment.")
+
+    MIN_SIZE = 48            # below this there is no room for patches
+    CANDIDATES = 64          # random patches tried per block
+    TOLERANCE = 1.05         # near-ties to the best patch stay in play
+
+    def apply(self, pixels: Image) -> Image:
+        height, width = pixels.shape[:2]
+        if min(height, width) < self.MIN_SIZE:
+            return MinErrorCut().apply(pixels)
+        rng = np.random.default_rng(1211)
+        block = min(height, width) // 3
+        overlap = max(4, block // 4)
+        rows = self._positions(height, block, overlap)
+        cols = self._positions(width, block, overlap)
+        canvas = np.zeros_like(pixels)
+        filled = np.zeros((height, width), bool)
+        for i in range(len(rows)):
+            for j in range(len(cols)):
+                self._place(canvas, filled, pixels, rng, block,
+                            rows, cols, i, j)
+        return canvas
+
+    @staticmethod
+    def _positions(length: int, block: int, overlap: int) -> list:
+        """Evenly spread block starts: consecutive blocks (and the last
+        wrapped over position 0) overlap by at least overlap - 1."""
+        count = -(-length // (block - overlap))        # ceil
+        return [round(k * length / count) for k in range(count)]
+
+    def _place(self, canvas, filled, pixels, rng, block, rows, cols, i, j):
+        height, width = canvas.shape[:2]
+        window = np.ix_((rows[i] + np.arange(block)) % height,
+                        (cols[j] + np.arange(block)) % width)
+        constrained = filled[window]
+        patch = self._bestPatch(pixels, rng, block,
+                                canvas[window], constrained)
+        keep = np.ones((block, block), bool)   # patch wins; cuts veto
+        existing = canvas[window].astype(np.float64)
+        span = np.arange(block)
+        cut = MinErrorCut.minimumCut
+        if i > 0:                              # top band: existing above
+            margin = rows[i - 1] + block - rows[i]
+            c = cut(np.swapaxes(existing[:margin], 0, 1),
+                    np.swapaxes(patch[:margin], 0, 1))
+            keep[:margin] &= span[:margin, None] >= c[None, :]
+        if j > 0:                              # left band: existing left
+            margin = cols[j - 1] + block - cols[j]
+            c = cut(existing[:, :margin], patch[:, :margin])
+            keep[:, :margin] &= span[None, :margin] >= c[:, None]
+        if j == len(cols) - 1:                 # wrap: existing right
+            margin = cols[-1] + block - width
+            c = cut(patch[:, -margin:], existing[:, -margin:])
+            keep[:, -margin:] &= span[None, :margin] < c[:, None]
+        if i == len(rows) - 1:                 # wrap: existing below
+            margin = rows[-1] + block - height
+            c = cut(np.swapaxes(patch[-margin:], 0, 1),
+                    np.swapaxes(existing[-margin:], 0, 1))
+            keep[-margin:] &= span[:margin, None] < c[None, :]
+        # The bands are always fully placed already, so the cuts only
+        # veto inside them and unfilled pixels are always taken.
+        canvas[window] = np.where(keep[..., None],
+                                  patch.astype(canvas.dtype),
+                                  canvas[window])
+        filled[window] = True
+
+    def _bestPatch(self, pixels, rng, block, existing, constrained):
+        """The candidate patch matching the filled pixels best, as
+        float64. The first block of all has nothing to match and is a
+        single random pull."""
+        height, width = pixels.shape[:2]
+        ys = rng.integers(0, height - block + 1, self.CANDIDATES)
+        xs = rng.integers(0, width - block + 1, self.CANDIDATES)
+        if not constrained.any():
+            return pixels[ys[0]:ys[0] + block,
+                          xs[0]:xs[0] + block].astype(np.float64)
+        target = existing.astype(np.float64)
+        costs = np.empty(self.CANDIDATES)
+        for k in range(self.CANDIDATES):
+            patch = pixels[ys[k]:ys[k] + block,
+                           xs[k]:xs[k] + block].astype(np.float64)
+            costs[k] = (((patch - target) ** 2).sum(axis=2)
+                        [constrained].sum())
+        ties = np.flatnonzero(costs <= costs.min() * self.TOLERANCE + 1e-9)
+        pick = ties[rng.integers(0, len(ties))]
+        return pixels[ys[pick]:ys[pick] + block,
+                      xs[pick]:xs[pick] + block].astype(np.float64)
+
+
 # Dropdown order in the texture editor.
-ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade()]
+ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
+              MinErrorCut(), PeriodicPoisson(),
+              PoissonCut(), PatchQuilting()]
 
 
 def algorithmByName(name: str):

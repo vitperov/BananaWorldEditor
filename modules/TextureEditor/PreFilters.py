@@ -477,18 +477,21 @@ def boxMean(array: np.ndarray, radius: int) -> np.ndarray:
     return (total / float(size * size)).astype(array.dtype)
 
 
-def noiseSigma(luminance: np.ndarray) -> float:
-    """Noise standard deviation (Immerkaer): the residual of a Laplacian
-    kernel that cancels flat and linear content, scaled so white noise
-    comes out at its sigma."""
-    height, width = luminance.shape
+def noiseSigma(plane: np.ndarray) -> float:
+    """Noise standard deviation (Immerkaer's kernel, median-aggregated):
+    the residual of a Laplacian kernel that cancels flat and linear
+    content, scaled so Gaussian noise comes out at its sigma. The
+    median, unlike Immerkaer's mean, ignores the minority of pixels
+    where real edges excite the kernel."""
+    height, width = plane.shape
     if height < 3 or width < 3:
         return 0.0
-    a = luminance
+    a = plane
     laplace = (a[:-2, :-2] + a[:-2, 2:] + a[2:, :-2] + a[2:, 2:]
                - 2.0 * (a[:-2, 1:-1] + a[2:, 1:-1] + a[1:-1, :-2] + a[1:-1, 2:])
                + 4.0 * a[1:-1, 1:-1])
-    return float(np.sqrt(np.pi / 2.0) / 6.0 * np.abs(laplace).mean())
+    # 0.6745: the median of |N(0, 1)|; the kernel's own gain is 6.
+    return float(np.median(np.abs(laplace)) / (6.0 * 0.6745))
 
 
 class Denoise:
@@ -499,9 +502,9 @@ class Denoise:
     the guide, so flat areas are averaged while edges with contrast well
     above the noise are kept. The one knob, the variance below which a
     window counts as flat (eps), is set from the measured noise level
-    (noiseSigma), so a grainy picture is smoothed hard and a clean one
-    is left essentially alone. Window radius RADIUS is in pixels: noise
-    lives at pixel scale regardless of the texture size.
+    (see noiseLevel), so a grainy picture is smoothed hard and a clean
+    one is left essentially alone. Window radius RADIUS is in pixels:
+    noise lives at pixel scale regardless of the texture size.
     """
 
     name = 'Denoise'
@@ -509,16 +512,41 @@ class Denoise:
         "Use when the photo looks grainy (dim light, high ISO, heavy "
         "JPEG). Grain is smoothed inside flat areas while brick edges "
         "and cracks stay sharp. The strength follows how noisy the "
-        "picture is; a clean picture is left as it is.")
+        "picture is; a clean picture is left as it is. Fine detail "
+        "is told apart from grain by comparing the color channels, so "
+        "busy textures like grass or gravel keep their sharpness.")
 
     RADIUS = 2               # window radius, pixels
     STRENGTH = 2.5           # eps = (STRENGTH * noise sigma)^2
     MIN_SIGMA = 0.75         # below this the picture counts as clean
+    LUMINANCE = np.array([0.299, 0.587, 0.114], np.float32)
+
+    @classmethod
+    def noiseLevel(cls, image: np.ndarray, guide: np.ndarray) -> float:
+        """Noise sigma in luminance units. The Laplacian residual of the
+        luminance counts fine texture detail as noise and over-smooths
+        detailed pictures; the same residual of the channel differences
+        does not, because detail is correlated across RGB while sensor
+        noise is independent. The smaller estimate wins. A monochrome
+        picture (identical channels, whose differences cancel the noise
+        as well) has only the luminance estimate."""
+        lumSigma = noiseSigma(guide)
+        red, green, blue = image[..., 0], image[..., 1], image[..., 2]
+        if np.array_equal(red, green) and np.array_equal(green, blue):
+            return lumSigma
+        # A difference of two channels carries sqrt(2) channel sigmas;
+        # the max over the pairs resists one artificially smooth pair
+        # (JPEG smears chroma). Channel sigma to luminance sigma is the
+        # norm of the weights (independent noise adds in quadrature).
+        perChannel = max(noiseSigma(red - green),
+                         noiseSigma(green - blue)) / np.sqrt(2.0)
+        return min(lumSigma,
+                   perChannel * float(np.linalg.norm(cls.LUMINANCE)))
 
     def apply(self, pixels: Image) -> Image:
         image = pixels.astype(np.float32)
-        guide = image @ np.array([0.299, 0.587, 0.114], np.float32)
-        sigma = noiseSigma(guide)
+        guide = image @ self.LUMINANCE
+        sigma = self.noiseLevel(image, guide)
         if sigma < self.MIN_SIGMA:
             return pixels
         eps = np.float32((self.STRENGTH * sigma) ** 2)
