@@ -65,6 +65,8 @@ class SeamlessAlgorithms(unittest.TestCase):
         source = gradient(32, 24)
         before = seamJump(source)
         for algorithm in ALGORITHMS:
+            if algorithm.name == 'Random phase':
+                continue        # synthesis: a ramp has no grain to copy
             after = seamJump(algorithm.apply(source))
             self.assertLess(after, before / 4.0,
                             f"{algorithm.name}: seam {after} vs {before}")
@@ -114,6 +116,53 @@ class SeamlessAlgorithms(unittest.TestCase):
         sourceStep = (np.abs(np.diff(source.astype(float), axis=1)).mean()
                       + np.abs(np.diff(source.astype(float), axis=0)).mean()) / 2.0
         self.assertLess(seamJump(out), 1.5 * sourceStep)
+
+    def test_random_phase_keeps_histogram_and_spectrum(self):
+        from modules.TextureEditor.SeamlessAlgorithms import (PeriodicPoisson,
+                                                              RandomPhase)
+        source = noisy(40, 30, seed=5)
+        out = RandomPhase().apply(source)
+        for channel in range(3):
+            # Binned matching: the histograms agree to a pixel or two.
+            before = np.bincount(source[..., channel].ravel(), minlength=256)
+            after = np.bincount(out[..., channel].ravel(), minlength=256)
+            self.assertLessEqual(np.abs(before - after).max(), 2)
+        periodic = PeriodicPoisson.periodicComponent(source).astype(np.float64)
+        synthesized = RandomPhase.synthesize(source).astype(np.float64)
+        for image in (periodic, synthesized):
+            image -= image.mean(axis=(0, 1))
+        expected = np.abs(np.fft.fft2(periodic, axes=(0, 1)))
+        actual = np.abs(np.fft.fft2(synthesized, axes=(0, 1)))
+        np.testing.assert_allclose(actual, expected, atol=1e-2 * expected.max())
+        self.assertGreater(np.abs(out.astype(int) - source).mean(), 20)  # new content
+
+    def test_random_phase_wrap_is_as_smooth_as_the_interior(self):
+        from modules.TextureEditor.PreFilters import gaussianBlurReflect
+        from modules.TextureEditor.SeamlessAlgorithms import RandomPhase
+        rng = np.random.default_rng(9)
+        grain = gaussianBlurReflect(rng.normal(size=(48, 64, 3)).astype(np.float32), 2.0)
+        source = np.clip(grain * 80 + 128, 0, 255).astype(np.uint8)
+        out = RandomPhase().apply(source).astype(float)
+        interior = (np.abs(np.diff(out, axis=1)).mean()
+                    + np.abs(np.diff(out, axis=0)).mean()) / 2.0
+        self.assertLess(seamJump(out), 1.5 * interior)
+        self.assertLess(seamJump(out), seamJump(source) / 2.0)
+
+    def test_border_spectrum_matches_full_transform(self):
+        from modules.TextureEditor.SeamlessAlgorithms import PeriodicPoisson
+        image = noisy(12, 9, seed=2).astype(np.float32)
+        v = np.zeros_like(image)
+        v[0] += image[-1] - image[0]
+        v[-1] += image[0] - image[-1]
+        v[:, 0] += image[:, -1] - image[:, 0]
+        v[:, -1] += image[:, 0] - image[:, -1]
+        expected = np.fft.rfft2(v, axes=(0, 1))
+        expected[0, 0] = 0.0
+        actual = PeriodicPoisson.smoothSpectrum(image)
+        fx = 2.0 * np.cos(2.0 * np.pi * np.arange(12 // 2 + 1) / 12)
+        fy = 2.0 * np.cos(2.0 * np.pi * np.arange(9) / 9)
+        actual = actual * (fy[:, None] + fx[None, :] - 4.0)[..., None]
+        np.testing.assert_allclose(actual, expected, atol=1e-2)
 
     def test_poisson_cut_leaves_no_lighting_step(self):
         # Fine texture under a strong lighting ramp: the cut alone keeps

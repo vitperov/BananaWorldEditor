@@ -4,7 +4,7 @@
 # Crop to whole repeats: a brick wall with a partial repeat is cut to
 # whole repeats and then tiles cleanly, a running bond is cut to whole
 # pairs of rows, pictures without a pattern (or already whole) are left
-# alone, and the result is scaled back to the original size.
+# alone, and the periodic resize keeps the wrap continuous.
 #
 # Run from the repository root:
 #   python3 -m unittest discover -s tests
@@ -51,17 +51,13 @@ def seamMismatch(image, axis, period):
 class PeriodCropTest(unittest.TestCase):
 
     def test_partial_repeat_is_cut_to_whole_repeats(self):
-        out = PeriodCrop().crop(wall(200, 150))
+        out = PeriodCrop().apply(wall(200, 150))
         self.assertEqual(out.shape, (6 * PY, 5 * PX, 3))
 
-    def test_result_keeps_size_and_tiles(self):
-        image = wall(200, 150)
-        out = PeriodCrop().apply(image)
-        self.assertEqual(out.shape, image.shape)
-        # Scaled by 200/185 and 150/138: the periods scale with it.
-        px, py = round(PX * 200 / 185), round(PY * 150 / 138)
-        self.assertLess(seamMismatch(out, 1, px), 300)
-        self.assertLess(seamMismatch(out, 0, py), 300)
+    def test_result_tiles(self):
+        out = PeriodCrop().apply(wall(200, 150))
+        self.assertLess(seamMismatch(out, 1, PX), 300)
+        self.assertLess(seamMismatch(out, 0, PY), 300)
 
     def test_periodic_resize_keeps_wrap_continuous(self):
         tile = wall(5 * PX, 6 * PY)                # exactly whole repeats
@@ -75,14 +71,14 @@ class PeriodCropTest(unittest.TestCase):
         np.testing.assert_array_equal(PeriodCrop().apply(image), image)
 
     def test_running_bond_keeps_whole_row_pairs(self):
-        out = PeriodCrop().crop(wall(200, 150, bond=True))
+        out = PeriodCrop().apply(wall(200, 150, bond=True))
         self.assertEqual(out.shape, (6 * PY, 5 * PX, 3))     # 6 rows = 3 pairs
         self.assertLess(seamMismatch(out, 0, 2 * PY), 200)
         self.assertLess(seamMismatch(out, 1, PX), 200)
 
     def test_cropped_wall_tiles_better_than_original(self):
         image = wall(200, 150)
-        out = PeriodCrop().crop(image)
+        out = PeriodCrop().apply(image)
         for axis, period in ((0, PY), (1, PX)):
             self.assertGreater(seamMismatch(image, axis, period), 800, axis)
             self.assertLess(seamMismatch(out, axis, period), 200, axis)
@@ -96,7 +92,7 @@ class PeriodCropTest(unittest.TestCase):
     def test_never_below_half(self):
         # One brick fits 1.9 times: keeps one whole brick, not less.
         image = wall(int(PX * 1.9), int(PY * 1.9))
-        out = PeriodCrop().crop(image)
+        out = PeriodCrop().apply(image)
         self.assertGreaterEqual(out.shape[0] * 2, image.shape[0])
         self.assertGreaterEqual(out.shape[1] * 2, image.shape[1])
         self.assertEqual(out.shape[:2], (PY, PX))

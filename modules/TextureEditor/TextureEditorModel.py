@@ -3,8 +3,10 @@
 #
 # State of the texture editor: the image being edited (a uint8 RGB array,
 # see SeamlessAlgorithms), the file it came from, the enabled
-# pre-filters and the seamless conversion currently applied.
-# Pipeline: original -> enabled pre-filters (fixed order) -> algorithm.
+# pre-filters, the output shape, the seamless conversion and the output
+# size currently applied.
+# Pipeline: original -> enabled pre-filters (fixed order) -> shape
+# -> algorithm -> size.
 # No Qt dependencies; the window does the QImage/file work.
 #
 # Computing is split from state so it can run off the GUI thread:
@@ -15,8 +17,10 @@
 
 from typing import Callable, FrozenSet, Optional, Set
 
+from modules.TextureEditor.OutputSize import DEFAULT_SIZE, sizeByName
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import Image, algorithmByName
+from modules.TextureEditor.Shape import DEFAULT_SHAPE, shapeByName
 
 # progress(stepIndex, stepCount, stepLabel), called before each step.
 Progress = Callable[[int, int, str], None]
@@ -26,22 +30,40 @@ class PipelineJob:
     """One run of the pipeline on a snapshot of the model state."""
 
     def __init__(self, version: int, original: Image,
-                 filterNames: FrozenSet[str], algorithmName: str,
+                 filterNames: FrozenSet[str], shapeName: str,
+                 algorithmName: str, sizeName: str,
                  cachedFiltered: Optional[Image]):
         self.version = version
         self.filterNames = filterNames
+        self.shapeName = shapeName
         self.algorithmName = algorithmName
+        self.sizeName = sizeName
         self._original = original
         self._cachedFiltered = cachedFiltered
         self.filtered: Optional[Image] = None
         self.current: Optional[Image] = None
 
-    def steps(self):
+    def steps(self, filtered: Optional[Image] = None):
+        """Step labels in run order. The shape and size steps only
+        appear when they change the picture; before the filters ran
+        that is judged on the original size (the crop may still change
+        it), run() lists the final steps once the filtered size is
+        known."""
         names = []
         if self._cachedFiltered is None:
             names += [f.name for f in FILTERS if f.name in self.filterNames]
+        sized = filtered if filtered is not None else self._cachedFiltered
+        if sized is None:
+            sized = self._original
+        height, width = sized.shape[:2]
+        shape = shapeByName(self.shapeName)
+        if not shape.keeps(height, width):
+            names.append(self.shapeName)
+        height, width = shape.resultSize(height, width)
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             names.append(self.algorithmName)
+        if not sizeByName(self.sizeName).keeps(height, width):
+            names.append(self.sizeName)
         return names
 
     def run(self, progress: Optional[Progress] = None):
@@ -61,9 +83,20 @@ class PipelineJob:
                     pixels = prefilter.apply(pixels)
                     step += 1
         self.filtered = pixels
+        steps = self.steps(pixels)
+        shape = shapeByName(self.shapeName)
+        if not shape.keeps(*pixels.shape[:2]):
+            report(self.shapeName)
+            pixels = shape.apply(pixels)
+            step += 1
         if self.algorithmName != TextureEditorModel.ORIGINAL:
             report(self.algorithmName)
             pixels = algorithmByName(self.algorithmName).apply(pixels)
+            step += 1
+        size = sizeByName(self.sizeName)
+        if not size.keeps(*pixels.shape[:2]):
+            report(self.sizeName)
+            pixels = size.apply(pixels)
             step += 1
         self.current = pixels
         if progress:
@@ -81,6 +114,8 @@ class TextureEditorModel:
         self.current: Optional[Image] = None
         self.algorithmName = self.ORIGINAL
         self.enabledFilters: Set[str] = set()
+        self.shapeName = DEFAULT_SHAPE
+        self.sizeName = DEFAULT_SIZE
         # Bumped on every state change; a job's result is accepted only
         # if its version is still current.
         self.version = 0
@@ -108,6 +143,14 @@ class TextureEditorModel:
         self.algorithmName = name
         self.version += 1
 
+    def setShape(self, name: str):
+        self.shapeName = name
+        self.version += 1
+
+    def setSize(self, name: str):
+        self.sizeName = name
+        self.version += 1
+
     def setFilterEnabled(self, name: str, enabled: bool):
         if enabled:
             self.enabledFilters.add(name)
@@ -119,7 +162,8 @@ class TextureEditorModel:
         filters = frozenset(self.enabledFilters)
         cached = self._filtered if self._filteredFor == filters else None
         return PipelineJob(self.version, self.original, filters,
-                           self.algorithmName, cached)
+                           self.shapeName, self.algorithmName,
+                           self.sizeName, cached)
 
     def acceptResult(self, job: PipelineJob) -> bool:
         if job.version != self.version:
@@ -146,7 +190,12 @@ class TextureEditorModel:
     def _reset(self):
         self.algorithmName = self.ORIGINAL
         self.enabledFilters = set()
+        self.shapeName = DEFAULT_SHAPE
+        self.sizeName = DEFAULT_SIZE
         self.version += 1
         self._filtered, self._filteredFor = self.original, frozenset()
         self.current = self.original
-        self._currentVersion = self.version
+        # A rectangular original is not the result yet (the default
+        # shape squares it): current stays stale until a job delivers it.
+        if shapeByName(self.shapeName).keeps(*self.original.shape[:2]):
+            self._currentVersion = self.version

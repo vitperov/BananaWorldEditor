@@ -9,11 +9,13 @@
 # Layout: texture list | preview column | seamless check. The preview
 # column holds the fixed-size texture preview and, under it, the
 # pipeline controls top-down in run order: "Pre-filters" (checkboxes,
-# the fixed run order is internal) then "Seamless algorithm". Each
-# filter's user-facing hint (stored in the filter model) is a tooltip on
-# the checkbox and on an (i) button next to it; clicking (i) shows it. The
-# seamless check takes all remaining window space, so enlarging the
-# window enlarges the tiled picture.
+# the fixed run order is internal), "Output shape", "Seamless
+# algorithm" then "Output size". Filters and algorithms carry a
+# user-facing hint, shown as a tooltip on the control and on an (i)
+# button next to it; clicking (i) shows it. The shape and size entries
+# speak for themselves. The seamless check takes all remaining window space, so
+# enlarging the window enlarges the tiled picture; a rectangular
+# texture tiles with its own proportions there.
 #
 # The pipeline runs in a PipelineThread so the window stays responsive
 # on large textures; a busy bar with the current step shows in the top
@@ -32,9 +34,11 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGroupBox,
                              QPushButton, QSizePolicy, QStyle, QToolButton,
                              QToolTip, QVBoxLayout, QWidget)
 
+from modules.TextureEditor.OutputSize import SIZES
 from modules.TextureEditor.PreFilters import FILTERS
 from modules.TextureEditor.SeamlessAlgorithms import (ALGORITHMS,
                                                       algorithmByName)
+from modules.TextureEditor.Shape import SHAPES
 from modules.TextureEditor.TextureEditorModel import TextureEditorModel
 
 CANVAS_SIZE = 256          # texture preview edge, pixels
@@ -112,7 +116,7 @@ class PipelineThread(QThread):
 
 class SeamlessCheckCanvas(QWidget):
     """Tiles one texture CHECK_COLUMNS x CHECK_ROWS times, as large as the
-    widget allows while keeping the grid's aspect ratio."""
+    widget allows while keeping the texture's own aspect ratio."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -125,9 +129,14 @@ class SeamlessCheckCanvas(QWidget):
         self._source = pixmap
         self.update()
 
-    def tileSize(self) -> int:
-        return max(1, min(self.width() // CHECK_COLUMNS,
-                          self.height() // CHECK_ROWS))
+    def tileSize(self):
+        """(width, height) of one tile: the grid fits the widget and the
+        tile keeps the texture's proportions."""
+        srcW = max(1, self._source.width())
+        srcH = max(1, self._source.height())
+        scale = min(self.width() / (CHECK_COLUMNS * srcW),
+                    self.height() / (CHECK_ROWS * srcH))
+        return max(1, int(srcW * scale)), max(1, int(srcH * scale))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -135,13 +144,13 @@ class SeamlessCheckCanvas(QWidget):
         if self._source.isNull():
             painter.end()
             return
-        tileSize = self.tileSize()
-        tile = self._source.scaled(tileSize, tileSize, Qt.IgnoreAspectRatio,
+        tileW, tileH = self.tileSize()
+        tile = self._source.scaled(tileW, tileH, Qt.IgnoreAspectRatio,
                                    Qt.SmoothTransformation)
         # Anchored top-left so the grid sits right under its label.
         for row in range(CHECK_ROWS):
             for column in range(CHECK_COLUMNS):
-                painter.drawPixmap(column * tileSize, row * tileSize, tile)
+                painter.drawPixmap(column * tileW, row * tileH, tile)
         painter.end()
 
 
@@ -183,6 +192,18 @@ class TextureEditorWindow(QWidget):
             lambda name: self._algorithmInfo.setToolTip(
                 hintHtml(self._algorithmHint(name))))
 
+        self._shapeBox = QComboBox()
+        for shape in SHAPES:
+            self._shapeBox.addItem(shape.name)
+        self._shapeBox.setCurrentText(self._model.shapeName)
+        self._shapeBox.currentTextChanged.connect(self._applyShape)
+
+        self._sizeBox = QComboBox()
+        for size in SIZES:
+            self._sizeBox.addItem(size.name)
+        self._sizeBox.setCurrentText(self._model.sizeName)
+        self._sizeBox.currentTextChanged.connect(self._applySize)
+
         self._filterBoxes = []
         for prefilter in FILTERS:
             box = QCheckBox(prefilter.name)
@@ -222,7 +243,9 @@ class TextureEditorWindow(QWidget):
         previewColumn.addWidget(QLabel("Texture:"))
         previewColumn.addWidget(self._canvas)
         previewColumn.addWidget(self._filtersGroup())
+        previewColumn.addWidget(self._shapeGroup())
         previewColumn.addWidget(self._algorithmGroup())
+        previewColumn.addWidget(self._sizeGroup())
         previewColumn.addStretch(1)
 
         checkColumn = QVBoxLayout()
@@ -256,6 +279,20 @@ class TextureEditorWindow(QWidget):
             row.addStretch(1)
             column.addLayout(row)
         group.setLayout(column)
+        return group
+
+    def _shapeGroup(self) -> QGroupBox:
+        group = QGroupBox("Output shape")
+        row = QHBoxLayout()
+        row.addWidget(self._shapeBox)
+        group.setLayout(row)
+        return group
+
+    def _sizeGroup(self) -> QGroupBox:
+        group = QGroupBox("Output size")
+        row = QHBoxLayout()
+        row.addWidget(self._sizeBox)
+        group.setLayout(row)
         return group
 
     def _algorithmGroup(self) -> QGroupBox:
@@ -300,12 +337,21 @@ class TextureEditorWindow(QWidget):
         self._showImage(arrayToImage(self._model.current))
 
     def _fileText(self, image: QImage) -> str:
-        """Path and size; the new size too when a filter cropped it."""
+        """Path and size; the new size too when the pipeline changed
+        it."""
         height, width = self._model.original.shape[:2]
         text = "%s   %d x %d" % (os.path.relpath(self._model.filePath), width, height)
         if (image.width(), image.height()) != (width, height):
             text += "  ->  %d x %d" % (image.width(), image.height())
         return text
+
+    def _applyShape(self, name):
+        self._model.setShape(name)
+        self._recompute()
+
+    def _applySize(self, name):
+        self._model.setSize(name)
+        self._recompute()
 
     def _applyAlgorithm(self, name):
         self._model.setAlgorithm(name)
@@ -368,13 +414,17 @@ class TextureEditorWindow(QWidget):
         super().closeEvent(event)
 
     def _resetControls(self):
-        """Mirror the model after open/save: no filters, Original."""
-        for widget in [self._seamlessBox] + self._filterBoxes:
+        """Mirror the model after open/save: no filters, Original,
+        default shape and size."""
+        boxes = [self._seamlessBox, self._shapeBox, self._sizeBox]
+        for widget in boxes + self._filterBoxes:
             widget.blockSignals(True)
         self._seamlessBox.setCurrentIndex(0)
+        self._shapeBox.setCurrentText(self._model.shapeName)
+        self._sizeBox.setCurrentText(self._model.sizeName)
         for box in self._filterBoxes:
             box.setChecked(False)
-        for widget in [self._seamlessBox] + self._filterBoxes:
+        for widget in boxes + self._filterBoxes:
             widget.blockSignals(False)
 
     def _showImage(self, image: QImage):

@@ -242,26 +242,45 @@ class PeriodicPoisson:
         "misaligned; enable the crop pre-filter for those.")
 
     def apply(self, pixels: Image) -> Image:
-        height, width = pixels.shape[:2]
-        image = pixels.astype(np.float64)
-        # The border jump, as Moisan's boundary image v: what each
-        # border pixel gains from its wrap neighbor on the other side.
-        v = np.zeros_like(image)
-        v[0] += image[-1] - image[0]
-        v[-1] += image[0] - image[-1]
-        v[:, 0] += image[:, -1] - image[:, 0]
-        v[:, -1] += image[:, 0] - image[:, -1]
-        # Solve laplacian(smooth) = v under periodic boundaries: the
-        # periodic laplacian is diagonal in the Fourier basis.
-        fx = 2.0 * np.cos(2.0 * np.pi * np.arange(width) / width)
+        periodic = self.periodicComponent(pixels.astype(np.float64))
+        return np.clip(np.rint(periodic), 0.0, 255.0).astype(np.uint8)
+
+    @staticmethod
+    def periodicComponent(image: np.ndarray) -> np.ndarray:
+        """Moisan's periodic component of a (height, width, c) image:
+        same mean, same interior gradients, continuous wrap. float32
+        and the half spectrum (rfft2): a quarter of the memory traffic
+        of complex128 on a 4K texture, precision far below a gray
+        level."""
+        image = image.astype(np.float32, copy=False)
+        height, width = image.shape[:2]
+        smooth = np.fft.irfft2(PeriodicPoisson.smoothSpectrum(image),
+                               s=(height, width), axes=(0, 1))
+        return image - smooth
+
+    @staticmethod
+    def smoothSpectrum(image: np.ndarray) -> np.ndarray:
+        """rfft2 of the smooth remainder: the border jump's spectrum
+        divided by the periodic laplacian, which is diagonal in the
+        Fourier basis. The border jump (Moisan's boundary image v: what
+        each border pixel gains from its wrap neighbor on the other
+        side) is non-zero on four lines only, so its 2D spectrum is the
+        sum of four outer products of a 1D spectrum and a phase ramp:
+        1D transforms instead of a full-size 2D one."""
+        height, width = image.shape[:2]
+        rowJump = image[-1] - image[0]            # v[0]; v[-1] is -rowJump
+        columnJump = image[:, -1] - image[:, 0]   # v[:, 0]; v[:, -1] is -columnJump
+        ky = np.exp(2j * np.pi * np.arange(height) / height).astype(np.complex64)
+        kx = np.exp(2j * np.pi * np.arange(width // 2 + 1) / width).astype(np.complex64)
+        spectrum = np.fft.rfft(rowJump, axis=0)[None] * (1 - ky)[:, None, None]
+        spectrum += np.fft.fft(columnJump, axis=0)[:, None, :] * (1 - kx)[None, :, None]
+        fx = 2.0 * np.cos(2.0 * np.pi * np.arange(width // 2 + 1) / width)
         fy = 2.0 * np.cos(2.0 * np.pi * np.arange(height) / height)
-        denominator = (fy[:, None] + fx[None, :] - 4.0)[..., None]
-        spectrum = np.fft.fft2(v, axes=(0, 1))
+        denominator = (fy[:, None] + fx[None, :] - 4.0).astype(np.float32)[..., None]
         with np.errstate(divide='ignore', invalid='ignore'):
             spectrum /= denominator
         spectrum[0, 0] = 0.0        # the mean is kept by the periodic part
-        smooth = np.real(np.fft.ifft2(spectrum, axes=(0, 1)))
-        return np.clip(np.rint(image - smooth), 0.0, 255.0).astype(np.uint8)
+        return spectrum
 
 
 class PoissonCut:
@@ -400,10 +419,96 @@ class PatchQuilting:
                       xs[pick]:xs[pick] + block].astype(np.float64)
 
 
+class RandomPhase:
+    """Random phase noise (Galerne, Gousseau, Morel, "Random Phase
+    Textures: Theory and Synthesis", IEEE TIP 2011): synthesis for
+    micro-textures such as sand, asphalt, concrete or plaster.
+
+    Such a texture is described by its Fourier magnitude spectrum
+    alone: grain size, grain contrast and the color correlations. The
+    spectrum is kept and the phase replaced by random phase, so the
+    result has the same look but none of the source's particular
+    features (a stain, a vignette, a tyre mark), and so nothing that
+    could repeat in a visible grid when the tile covers a large floor.
+    Built in the Fourier basis, the result is periodic by construction:
+    a perfect tile.
+
+    Details: the spectrum is taken from Moisan's periodic component
+    (PeriodicPoisson), otherwise the border jump leaves a cross in the
+    spectrum that becomes streaks. One random phase field is shared by
+    the three channels, which keeps the color correlation; it is the
+    phase of a real white noise, so it has the Hermitian symmetry that
+    makes the inverse transform real. The raw result is Gaussian, so
+    each channel is finally histogram-matched to the source: the bright
+    sparkle of sand grains and the dark pits of asphalt come back.
+    """
+
+    name = 'Random phase'
+    description = (
+        "For sand, asphalt, concrete, plaster and other fine, even "
+        "grain. Rebuilds the texture from its grain statistics alone, "
+        "so it tiles perfectly and nothing from the photo can repeat "
+        "across a large floor. Uneven lighting or a stain come back as "
+        "soft mottling: enable the lighting pre-filter first. Anything "
+        "with a shape is lost: cracks, painted lines, bricks or planks "
+        "turn into plain grain. Use Patch quilting for those.")
+
+    SEED = 2011
+
+    def apply(self, pixels: Image) -> Image:
+        synthesized = self.synthesize(pixels)
+        return self.matchHistogram(synthesized, pixels)
+
+    @classmethod
+    def synthesize(cls, pixels: Image) -> np.ndarray:
+        """The random phase texture itself (float32, not yet matched)."""
+        height, width = pixels.shape[:2]
+        image = pixels.astype(np.float32)
+        # Spectrum of the periodic component, less its mean.
+        spectrum = np.fft.rfft2(image, axes=(0, 1))
+        spectrum -= PeriodicPoisson.smoothSpectrum(image)
+        spectrum[0, 0] = 0.0
+        noise = np.random.default_rng(cls.SEED).standard_normal(
+            (height, width), dtype=np.float32)
+        phase = np.fft.rfft2(noise)
+        magnitude = np.abs(phase)
+        magnitude[magnitude == 0] = 1.0          # keep such a bin as is
+        phase /= magnitude
+        spectrum *= phase[..., None]
+        out = np.fft.irfft2(spectrum, s=(height, width), axes=(0, 1))
+        return out + image.mean(axis=(0, 1), dtype=np.float64).astype(np.float32)
+
+    # Output values are binned this finely for the histogram match: on
+    # a 4K texture ~250 pixels share a bin, far below a gray level's
+    # share, so the match is exact to well under one level.
+    MATCH_BINS = 65536
+
+    @classmethod
+    def matchHistogram(cls, values: np.ndarray, reference: Image) -> Image:
+        """Per channel, a monotone map of the output values onto gray
+        levels that reproduces the reference histogram: classic
+        histogram matching of the binned output's cumulative counts
+        onto the reference's, through a lookup table. Linear time, no
+        sort: a second, not half a minute, on a 4K texture."""
+        out = np.empty(reference.shape, np.uint8)
+        for channel in range(reference.shape[2]):
+            plane = values[..., channel]
+            low, high = float(plane.min()), float(plane.max())
+            scale = (cls.MATCH_BINS - 1) / max(high - low, 1e-6)
+            binned = ((plane - low) * scale).astype(np.int32)
+            outCounts = np.cumsum(np.bincount(binned.ravel(), minlength=cls.MATCH_BINS))
+            refCounts = np.cumsum(np.bincount(reference[..., channel].ravel(),
+                                              minlength=256))
+            # The level whose cumulative count first covers the bin's.
+            table = np.searchsorted(refCounts, outCounts).clip(0, 255).astype(np.uint8)
+            out[..., channel] = table[binned]
+        return out
+
+
 # Dropdown order in the texture editor.
 ALGORITHMS = [MirrorFold(), OffsetBlend(), OverlapCrossfade(),
               MinErrorCut(), PeriodicPoisson(),
-              PoissonCut(), PatchQuilting()]
+              PoissonCut(), PatchQuilting(), RandomPhase()]
 
 
 def algorithmByName(name: str):

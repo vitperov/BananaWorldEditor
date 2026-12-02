@@ -2,10 +2,10 @@
 # Copyright (c) 2022-2026 Vitaly Perov
 #
 # Pre-filters: corrections applied to a texture before the seamless
-# algorithm. Same image format and contract as SeamlessAlgorithms
-# ((height, width, 3) uint8 array, pure function, keeps size): textures
-# tile by world size (one repeat per grid square, see BoxFaces), so a
-# texture must keep its square shape; the crop scales back.
+# algorithm. Same image format as SeamlessAlgorithms ((height, width, 3)
+# uint8 array, pure function). Filters keep the size, except the crop,
+# which may shrink the picture; the shape stage after the filters (see
+# Shape) brings it back to a square when the user asks for one.
 #
 # The user only toggles filters on or off. FILTERS is the fixed order
 # the enabled ones run in, so the order is never the user's concern.
@@ -149,17 +149,32 @@ def resizePeriodic(pixels: Image, height: int, width: int) -> Image:
     """Bilinear resize of a tileable picture: pixel centres map onto
     pixel centres and the interpolation wraps around, so the pattern
     period scales exactly onto the new size and the wrap seam stays
-    continuous (an edge-clamped resize would leave a step there)."""
+    continuous (an edge-clamped resize would leave a step there).
+
+    Horizontal pass first, on the source rows (few of them when
+    upscaling); the vertical pass then blends whole rows, in chunks so
+    the temporaries stay cache-sized rather than full 4K planes."""
     def axis(source, target):
         pos = (np.arange(target) + 0.5) * source / target - 0.5
         low = np.floor(pos).astype(int)
-        return low % source, (low + 1) % source, (pos - low)[..., None]
+        return low % source, (low + 1) % source, (pos - low).astype(np.float32)
     y0, y1, wy = axis(pixels.shape[0], height)
     x0, x1, wx = axis(pixels.shape[1], width)
     rows = pixels.astype(np.float32)
-    rows = rows[:, x0] * (1 - wx) + rows[:, x1] * wx
-    out = rows[y0] * (1 - wy[:, None]) + rows[y1] * wy[:, None]
-    return toUint8(out)
+    # take() keeps C order (plain indexing would gather in F order and
+    # make every row blend below a strided copy).
+    across = np.take(rows, x0, axis=1)
+    across *= (1 - wx)[None, :, None]
+    across += np.take(rows, x1, axis=1) * wx[None, :, None]
+    out = np.empty((height, width, pixels.shape[2]), np.uint8)
+    chunk = max(1, (1 << 20) // max(1, width * pixels.shape[2]))
+    for start in range(0, height, chunk):
+        stop = min(height, start + chunk)
+        block = across[y0[start:stop]]
+        block *= (1 - wy[start:stop])[:, None, None]
+        block += across[y1[start:stop]] * wy[start:stop, None, None]
+        out[start:stop] = toUint8(block)
+    return out
 
 
 def subpixelMinimum(values: np.ndarray, index: int) -> float:
@@ -182,9 +197,8 @@ class PeriodCrop:
     multiple of it that fits, at the offset where the cut edges match
     best. Opposite edges then continue the pattern when tiled. Nothing
     is cropped when no clear repeat is found or the size is already a
-    whole multiple. Never crops below half the size. The crop is then
-    scaled back to the original size (textures must keep their square
-    shape), so the repeats get a little wider or taller.
+    whole multiple. Never crops below half the size. The result keeps
+    the cropped size; the shape stage may stretch it to a square later.
 
     Period detection only trusts shifts that leave at least
     MIN_OVERLAP of the picture to compare (short overlaps match by
@@ -198,9 +212,9 @@ class PeriodCrop:
     description = (
         "Use for bricks, tiles, planks or any regular pattern. Trims "
         "the picture so it holds a whole number of repeats and the "
-        "pattern continues across the tile edge, then stretches it back "
-        "to its size, so the bricks get a little wider or taller. "
-        "Nothing changes when no repeating pattern is found.")
+        "pattern continues across the tile edge. The picture gets a "
+        "little smaller; nothing changes when no repeating pattern is "
+        "found.")
 
     MIN_LENGTH = 16          # shorter axes are left alone
     MIN_OVERLAP = 0.2        # fraction of length a trusted shift keeps
@@ -213,14 +227,6 @@ class PeriodCrop:
     MAX_MISALIGNMENT = 2
 
     def apply(self, pixels: Image) -> Image:
-        height, width = pixels.shape[:2]
-        cropped = self.crop(pixels)
-        if cropped.shape == pixels.shape:
-            return cropped
-        return resizePeriodic(cropped, height, width)
-
-    def crop(self, pixels: Image) -> Image:
-        """The whole-repeats crop itself, before scaling back."""
         rows = self.cropRange(pixels, axis=0)
         cols = self.cropRange(pixels, axis=1)
         return pixels[rows[0]:rows[1], cols[0]:cols[1]]
@@ -569,7 +575,7 @@ class Denoise:
 #     removed spot no longer skews the lighting estimate.
 #  2. Lighting next: evenly lit content gives the crop a cleaner
 #     self-match curve.
-#  3. The crop (and its scaling back to size).
+#  3. The crop.
 #  4. Denoise last, on the final pixels.
 FILTERS: List = [HighlightSuppress(), LightingFlatten(), PeriodCrop(), Denoise()]
 
